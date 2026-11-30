@@ -744,6 +744,118 @@ class PolyRealmsTests(unittest.TestCase):
 
         asyncio.run(run_local_lobbies())
 
+    def test_connecting_cities_merges_borders_and_claims_path_resources(self) -> None:
+        eng = GameEngine(
+            players_config=[
+                {"faction_id": "p1", "token": "tok_p1", "name": "SolarisOne", "tribe_id": "solaris"},
+                {"faction_id": "p2", "token": "tok_p2", "name": "FrostTwo", "tribe_id": "frostheim"},
+            ],
+            map_size_key="small",
+            map_shape="continents",
+            mode="pvp",
+            ai_count=0,
+        )
+        p1, p2 = "p1", "p2"
+        fac = eng.factions[p1]
+        fac.stars = 100
+        fac.techs.update({"riding", "roads", "organization", "farming"})
+
+        # Clear a deterministic test strip in the top row (1..8, y=1..5)
+        for y in range(1, 7):
+            for x in range(1, 9):
+                t = eng.grid[y][x]
+                if t.city_id is None:
+                    t.terrain = "field"
+                    t.road = False
+                    t.resource = None
+                    t.building = None
+                    t.ruin = False
+                    t.territory_owner = None
+                fac.explored.add((x, y))
+
+        cap = next(c for c in eng.get_faction_cities(p1) if c.is_capital)
+        self.assertEqual((cap.x, cap.y), (1, 1))
+        eng._claim_city_territory(cap)
+
+        # Spawn and claim a second owned city at (6, 1) (leaving neutral tiles at (3,1) and (4,1))
+        eng._spawn_neutral_village_at(6, 1)
+        city2 = eng.cities[eng.grid[1][6].city_id]
+        city2.owner = p1
+        eng._claim_city_territory(city2)
+
+        # Place Fruit on (3, 1) and Crop on (4, 1) along the neutral gap between the two cities
+        eng.grid[1][3].resource = "fruit"
+        eng.grid[1][4].resource = "crop"
+        self.assertIsNone(eng.grid[1][3].territory_owner)
+        self.assertIsNone(eng.grid[1][4].territory_owner)
+
+        # Before connecting cities, harvesting neutral path resource (3, 1) is rejected
+        ok_before, _ = eng.harvest_tile(p1, 3, 1, "harvest_fruit")
+        self.assertFalse(ok_before)
+
+        # Pave a dead-end stub (2, 2) -> (3, 3) -> (3, 4): should NOT expand borders on its own
+        self.assertTrue(eng.build_road(p1, 2, 2)[0])
+        self.assertTrue(eng.build_road(p1, 3, 3)[0])
+        self.assertTrue(eng.build_road(p1, 3, 4)[0])
+        self.assertIsNone(eng.grid[3][3].territory_owner)
+        self.assertIsNone(eng.grid[4][3].territory_owner)
+
+        # Now pave road connecting Capital (1,1) -> (2,1) -> (3,1) -> (4,1) -> (5,1) -> City2 (6,1)
+        for rx in (2, 3, 4, 5):
+            ok_rd, msg_rd = eng.build_road(p1, rx, 1)
+            self.assertTrue(ok_rd, msg_rd)
+
+        # Connected road path tiles (3, 1) and (4, 1) MUST now belong to p1, while dead-end stubs stay None!
+        self.assertEqual(eng.grid[1][3].territory_owner, p1)
+        self.assertEqual(eng.grid[1][4].territory_owner, p1)
+        self.assertIsNone(eng.grid[3][3].territory_owner)
+        self.assertIsNone(eng.grid[4][3].territory_owner)
+        self.assertTrue(city2.connected_to_capital)
+
+        # Harvest Fruit at (3, 1) (>1 tile from both cities!) -> succeeds and adds +1 Pop to nearest city (cap at 1,1)
+        pop_cap_before = cap.pop
+        ok_fruit, msg_fruit = eng.harvest_tile(p1, 3, 1, "harvest_fruit")
+        self.assertTrue(ok_fruit, msg_fruit)
+        self.assertIsNone(eng.grid[1][3].resource)
+        self.assertGreater(cap.pop + (cap.level - 1) * 10, pop_cap_before)
+
+        # Build Farm on Crop at (4, 1) (>1 tile from both cities, closer to city2 at 6,1!) -> succeeds!
+        ok_farm, msg_farm = eng.harvest_tile(p1, 4, 1, "build_farm")
+        self.assertTrue(ok_farm, msg_farm)
+        self.assertEqual(eng.grid[1][4].building, "farm")
+
+        # Diagonal border continuity check: connect City2 (6, 1) diagonally via (5, 2) -> (4, 3) -> City3 (3, 4)
+        eng.grid[4][3].road = False
+        eng._spawn_neutral_village_at(3, 5)
+        city3 = eng.cities[eng.grid[5][3].city_id]
+        city3.owner = p1
+        eng._claim_city_territory(city3)
+        # Put Fruit on corner (4, 2) next to diagonal step (5, 2) <-> (4, 3) (Wait: (5,2) is in city2 3x3, (4,4) is in city3 3x3)
+        # Let's place city3 at (2, 5) so (4, 3) is outside both 3x3 rings and steps diagonally (5,2)->(4,3)->(3,4)
+        city3.owner = None
+        for ny in range(4, 7):
+            for nx in range(2, 5):
+                eng.grid[ny][nx].territory_owner = None
+        eng._spawn_neutral_village_at(2, 5)
+        city4 = eng.cities[eng.grid[5][2].city_id]
+        city4.owner = p1
+        eng._claim_city_territory(city4)
+        eng.grid[2][4].resource = "fruit"
+        self.assertTrue(eng.build_road(p1, 5, 2)[0])
+        self.assertTrue(eng.build_road(p1, 4, 3)[0])
+        self.assertTrue(eng.build_road(p1, 3, 4)[0])
+        self.assertEqual(eng.grid[3][4].territory_owner, p1)
+        # At least one orthogonal corner bridging (5,2)<->(4,3) is owned by p1 (preferring resource tile (4,2)!)
+        self.assertEqual(eng.grid[2][4].territory_owner, p1)
+
+        # If Enemy p2 captures City2 (6, 1) and City4 (2, 5), broken corridor tiles release cleanly
+        city2.owner = p2
+        city4.owner = p2
+        eng._claim_city_territory(city2)
+        eng._claim_city_territory(city4)
+        eng._update_trade_networks()
+        self.assertIsNone(eng.grid[1][3].territory_owner)
+
 
 if __name__ == "__main__":
     unittest.main()

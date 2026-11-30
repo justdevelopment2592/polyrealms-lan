@@ -704,6 +704,257 @@ function revealAroundClient(gx, gy, radius = 1) {
   }
 }
 
+function recomputeClientRoadBorders(fid) {
+  const g = state.game;
+  if (!g || !g.tiles || !g.cities) return;
+  const myCities = g.cities
+    .filter((c) => c.owner === fid)
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  if (myCities.length < 2) return;
+
+  const keyOf = (x, y) => `${x},${y}`;
+  const parseKey = (k) => k.split(",").map(Number);
+  const inBounds = (x, y) => x >= 0 && y >= 0 && x < g.size && y < g.size;
+  const neighbors8 = (x, y) => {
+    const out = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (inBounds(nx, ny)) out.push([nx, ny]);
+      }
+    }
+    return out;
+  };
+
+  const citySet = new Set(myCities.map((c) => keyOf(c.x, c.y)));
+  const baseCityTiles = new Set();
+  myCities.forEach((c) => {
+    baseCityTiles.add(keyOf(c.x, c.y));
+    neighbors8(c.x, c.y).forEach(([nx, ny]) => baseCityTiles.add(keyOf(nx, ny)));
+  });
+
+  const validNodes = new Set();
+  for (let y = 0; y < g.size; y++) {
+    for (let x = 0; x < g.size; x++) {
+      const t = g.tiles[y]?.[x];
+      if (!t || t.t === "void" || t.t === "chasm") continue;
+      if (t.o && t.o !== fid) continue;
+      const k = keyOf(x, y);
+      const isOwnCity = citySet.has(k);
+      const isRoad = Boolean(t.rd || t.t === "road");
+      const isOwnPort = t.b === "port" && t.o === fid;
+      if (isOwnCity || isRoad || isOwnPort) {
+        validNodes.add(k);
+      }
+    }
+  }
+
+  const peeledNodes = new Set();
+  const seenComp = new Set();
+  for (const startKey of validNodes) {
+    if (seenComp.has(startKey)) continue;
+    const comp = new Set([startKey]);
+    const q = [startKey];
+    seenComp.add(startKey);
+    while (q.length) {
+      const curKey = q.shift();
+      const [cx, cy] = parseKey(curKey);
+      for (const [nx, ny] of neighbors8(cx, cy)) {
+        const nk = keyOf(nx, ny);
+        if (validNodes.has(nk) && !seenComp.has(nk)) {
+          seenComp.add(nk);
+          comp.add(nk);
+          q.push(nk);
+        }
+      }
+    }
+    let cityCount = 0;
+    for (const k of comp) {
+      if (citySet.has(k)) cityCount += 1;
+    }
+    if (cityCount < 2) continue;
+
+    const adj = new Map();
+    for (const k of comp) {
+      const [kx, ky] = parseKey(k);
+      const nbs = new Set();
+      for (const [nx, ny] of neighbors8(kx, ky)) {
+        const nk = keyOf(nx, ny);
+        if (comp.has(nk)) nbs.add(nk);
+      }
+      adj.set(k, nbs);
+    }
+
+    const leafQ = [];
+    for (const [k, nbs] of adj.entries()) {
+      if (!citySet.has(k) && nbs.size <= 1) leafQ.push(k);
+    }
+    const removed = new Set();
+    while (leafQ.length) {
+      const leaf = leafQ.shift();
+      if (removed.has(leaf) || citySet.has(leaf)) continue;
+      const nbs = adj.get(leaf);
+      if (!nbs || nbs.size > 1) continue;
+      removed.add(leaf);
+      for (const nb of Array.from(nbs)) {
+        adj.get(nb)?.delete(leaf);
+        if (!citySet.has(nb) && !removed.has(nb) && (adj.get(nb)?.size || 0) <= 1) {
+          leafQ.push(nb);
+        }
+      }
+      nbs.clear();
+    }
+    for (const k of comp) {
+      if (!removed.has(k)) peeledNodes.add(k);
+    }
+  }
+
+  const activeCities = myCities.map((c) => keyOf(c.x, c.y)).filter((k) => peeledNodes.has(k));
+  if (activeCities.length < 2) return;
+
+  const distSteps = new Map();
+  const parents = new Map();
+  for (const srcKey of activeCities) {
+    const best = new Map([[srcKey, [0, 0]]]);
+    const par = new Map();
+    const queue = [srcKey];
+    while (queue.length) {
+      queue.sort((ka, kb) => {
+        const ca = best.get(ka);
+        const cb = best.get(kb);
+        return ca[0] - cb[0] || ca[1] - cb[1];
+      });
+      const curKey = queue.shift();
+      const [stepsC, natC] = best.get(curKey);
+      const [cx, cy] = parseKey(curKey);
+      for (const [nx, ny] of neighbors8(cx, cy)) {
+        const nk = keyOf(nx, ny);
+        if (!peeledNodes.has(nk)) continue;
+        const nt = g.tiles[ny]?.[nx];
+        const natPen = nt && nt.t === "road" && !nt.c ? 1 : 0;
+        const cand = [stepsC + 1, natC + natPen];
+        const prev = best.get(nk);
+        if (!prev || cand[0] < prev[0] || (cand[0] === prev[0] && cand[1] < prev[1])) {
+          best.set(nk, cand);
+          par.set(nk, curKey);
+          if (!queue.includes(nk)) queue.push(nk);
+        }
+      }
+    }
+    const dMap = new Map();
+    for (const [k, v] of best.entries()) dMap.set(k, v[0]);
+    distSteps.set(srcKey, dMap);
+    parents.set(srcKey, par);
+  }
+
+  const corridorNodes = new Set();
+  for (let i = 0; i < activeCities.length; i++) {
+    const cu = activeCities[i];
+    const dCu = distSteps.get(cu);
+    for (let j = i + 1; j < activeCities.length; j++) {
+      const cv = activeCities[j];
+      const dUv = dCu?.get(cv);
+      if (dUv === undefined) continue;
+      const relayed = activeCities.some(
+        (cw) =>
+          cw !== cu &&
+          cw !== cv &&
+          (dCu.get(cw) ?? 999999) + (distSteps.get(cw)?.get(cv) ?? 999999) <= dUv + 1
+      );
+      if (relayed) continue;
+
+      let cur = cv;
+      const parCu = parents.get(cu);
+      while (cur && cur !== cu) {
+        corridorNodes.add(cur);
+        cur = parCu.get(cur);
+      }
+      corridorNodes.add(cu);
+
+      const dCv = distSteps.get(cv);
+      for (const ptKey of peeledNodes) {
+        const [px, py] = parseKey(ptKey);
+        const ptTile = g.tiles[py]?.[px];
+        if (ptTile && ptTile.rd && ptTile.t !== "road") {
+          if ((dCu.get(ptKey) ?? 999999) + (dCv?.get(ptKey) ?? 999999) <= dUv + 2) {
+            corridorNodes.add(ptKey);
+          }
+        }
+      }
+    }
+  }
+
+  const newlyClaimed = [];
+  const sortedCorridor = Array.from(corridorNodes)
+    .map(parseKey)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  for (const [rx, ry] of sortedCorridor) {
+    const rt = g.tiles[ry]?.[rx];
+    if (rt && !rt.o) {
+      rt.o = fid;
+      if (!baseCityTiles.has(keyOf(rx, ry))) newlyClaimed.push([rx, ry]);
+    }
+    revealAroundClient(rx, ry, 1);
+  }
+
+  for (const [x1, y1] of sortedCorridor) {
+    for (const [dx, dy] of [
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ]) {
+      const x2 = x1 + dx;
+      const y2 = y1 + dy;
+      if (!corridorNodes.has(keyOf(x2, y2))) continue;
+      if (x1 > x2 || (x1 === x2 && y1 >= y2)) continue;
+      const c1 = [x2, y1];
+      const c2 = [x1, y2];
+      const t1 = g.tiles[c1[1]]?.[c1[0]];
+      const t2 = g.tiles[c2[1]]?.[c2[0]];
+      if ((t1 && t1.o === fid) || (t2 && t2.o === fid)) continue;
+
+      const cands = [];
+      [c1, c2].forEach(([cx, cy], idx) => {
+        const ct = g.tiles[cy]?.[cx];
+        if (!ct || ct.t === "void" || ct.t === "chasm" || ct.c || ct.o) return;
+        const score =
+          (ct.rd || ct.t === "road" ? 1000 : 0) +
+          (ct.r ? 100 : 0) +
+          (["field", "forest", "sand", "mountain", "swamp"].includes(ct.t) ? 10 : 0) -
+          idx;
+        cands.push({ score, cx, cy, ct });
+      });
+      if (cands.length) {
+        cands.sort((a, b) => b.score - a.score);
+        const bestCorner = cands[0];
+        bestCorner.ct.o = fid;
+        if (!baseCityTiles.has(keyOf(bestCorner.cx, bestCorner.cy))) {
+          newlyClaimed.push([bestCorner.cx, bestCorner.cy]);
+        }
+        revealAroundClient(bestCorner.cx, bestCorner.cy, 1);
+      }
+    }
+  }
+
+  if (newlyClaimed.length > 0) {
+    const color = g.me?.color || "#facc15";
+    const resHits = newlyClaimed.filter(([x, y]) => g.tiles[y]?.[x]?.r);
+    if (resHits.length > 0) {
+      resHits.slice(0, 2).forEach(([rx, ry]) => {
+        const rName = String(g.tiles[ry][rx].r).toUpperCase();
+        renderer.ingestFX([{ type: "harvest", at: [rx, ry], color, text: `🚩 ${rName} YOURS!` }]);
+      });
+    } else {
+      const mid = newlyClaimed[Math.floor(newlyClaimed.length / 2)];
+      renderer.ingestFX([{ type: "harvest", at: mid, color, text: "🔗 BORDERS CONNECTED!" }]);
+    }
+  }
+}
+
 function applyOfflineFirstAction(payload) {
   const g = state.game;
   if (!g || !g.me || state.spectator) return;
@@ -823,6 +1074,7 @@ function applyOfflineFirstAction(payload) {
             if (cell && cell.t !== "void" && !cell.o) cell.o = myId;
           }
         }
+        recomputeClientRoadBorders(myId);
         renderer.ingestFX([{ type: "capture", at: [c.x, c.y], color: g.me.color }]);
       }
       u.cd_rem = spec?.cooldown || 3.0;
@@ -842,6 +1094,7 @@ function applyOfflineFirstAction(payload) {
     if (cell && g.me.stars >= 2) {
       g.me.stars -= 2;
       cell.rd = true;
+      recomputeClientRoadBorders(myId);
     }
   } else if (act === "harvest") {
     const hx = Number(payload.x);
@@ -855,6 +1108,8 @@ function applyOfflineFirstAction(payload) {
         cell.b = hSpec.building;
         if (hSpec.building === "hero_sanctum") {
           g.me.sanctums = [...(g.me.sanctums || []), [hx, hy]];
+        } else if (hSpec.building === "port") {
+          recomputeClientRoadBorders(myId);
         }
       }
     }
@@ -2464,21 +2719,22 @@ function renderBottomInspector() {
     chasm: "Magma Rift (Impassable)",
   };
   const resLabel = tile.b
-    ? `Building: ${tile.b.replace("_", " ")}`
+    ? `Building: ${tile.b.replace("_", " ")}${tile.rd ? " • 🛤️ Road" : ""}`
     : tile.r
-    ? `Resource: ${tile.r.toUpperCase()}`
+    ? `Resource: ${tile.r.toUpperCase()}${tile.rd ? " • 🛤️ Road" : ""}`
     : tile.ruin
     ? "Ancient Ruins"
     : tile.rd
     ? "🛤️ Imperial Road (2× Move)"
     : "Open Tile";
+  const ownerNote = tile.o === myId ? " • Your Territory" : "";
 
   const headerWrap = document.createElement("div");
   headerWrap.className = "insp-header-wrap";
   headerWrap.innerHTML = `
     <div>
       <div class="insp-title">${terrainNames[tile.t] || tile.t}</div>
-      <div class="insp-sub">${resLabel} • (${sel.x}, ${sel.y})</div>
+      <div class="insp-sub">${resLabel}${ownerNote} • (${sel.x}, ${sel.y})</div>
     </div>
   `;
   elInspectorContent.appendChild(headerWrap);
@@ -2486,9 +2742,10 @@ function renderBottomInspector() {
   const actionsDiv = document.createElement("div");
   actionsDiv.className = "insp-actions";
 
-  // Build Imperial Road on passable land (connects Cities to Capital!)
+  // Build Imperial Road on passable land (connects Cities, merges borders & claims path resources!)
   const canPaveTerrain =
-    ["field", "forest", "sand", "swamp"].includes(tile.t) &&
+    (["field", "forest", "sand", "swamp"].includes(tile.t) ||
+      (tile.t === "mountain" && myTechs.has("climbing"))) &&
     !tile.rd &&
     !tile.c &&
     (!tile.o || areAlliedClient(myId, tile.o));
@@ -2499,7 +2756,7 @@ function renderBottomInspector() {
       actionsDiv.appendChild(
         makeActionBtn(
           "🛤️ Pave Road",
-          "★ 2 • Link Cities to Capital",
+          "★ 2 • Merge Borders & Claim Path",
           !affordRoad,
           affordRoad,
           null,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 import random
 import time
@@ -852,8 +853,253 @@ class GameEngine:
                 val += 0.8
         return round(val, 2)
 
+    def _sync_connected_road_borders(self) -> None:
+        """Connect Realm territory borders along road paths linking 2+ owned cities and claim path resources."""
+        base_city_tiles: Dict[str, Set[Tuple[int, int]]] = {fid: set() for fid in self.factions}
+        for c in self.cities.values():
+            if c.owner and c.owner in base_city_tiles and self.factions[c.owner].alive:
+                for nx, ny in [(c.x, c.y)] + self._neighbors(c.x, c.y, 1):
+                    base_city_tiles[c.owner].add((nx, ny))
+
+        prev_owners: Dict[Tuple[int, int], Optional[str]] = {}
+        for y in range(self.size):
+            for x in range(self.size):
+                t = self.grid[y][x]
+                owner = t.territory_owner
+                prev_owners[(x, y)] = owner
+                if owner is not None:
+                    fac_owner = self.factions.get(owner)
+                    if not fac_owner or not fac_owner.alive:
+                        t.territory_owner = None
+                        if t.building == "hero_sanctum":
+                            t.building = None
+                    elif (x, y) not in base_city_tiles[owner] and t.building != "hero_sanctum":
+                        # Dynamic road corridor tile: release first so broken/captured links update cleanly
+                        t.territory_owner = None
+
+        # Ensure every owned city retains its core 3x3 territory if any tile was just freed
+        for c in self.cities.values():
+            if c.owner and self.factions[c.owner].alive:
+                for nx, ny in [(c.x, c.y)] + self._neighbors(c.x, c.y, 1):
+                    nt = self.grid[ny][nx]
+                    if (
+                        nt.terrain not in ("void", "chasm")
+                        and (nt.city_id is None or nt.city_id == c.id)
+                        and nt.territory_owner is None
+                    ):
+                        nt.territory_owner = c.owner
+
+        for fid, fac in self.factions.items():
+            if not fac.alive:
+                continue
+            owned = self.get_faction_cities(fid)
+            if len(owned) < 2:
+                continue
+
+            city_nodes = sorted((c.x, c.y) for c in owned)
+            city_set = set(city_nodes)
+
+            # Build candidate link nodes (owned cities + friendly/neutral roads + owned ports)
+            valid_nodes: Set[Tuple[int, int]] = set()
+            for y in range(self.size):
+                for x in range(self.size):
+                    t = self.grid[y][x]
+                    if t.terrain in ("void", "chasm"):
+                        continue
+                    if t.territory_owner is not None and t.territory_owner != fid:
+                        continue
+                    is_own_city = bool(t.city_id and self.cities[t.city_id].owner == fid)
+                    is_road_tile = t.road or t.terrain == "road"
+                    is_own_port = t.building == "port" and t.territory_owner == fid
+                    if is_own_city or is_road_tile or is_own_port:
+                        valid_nodes.add((x, y))
+
+            # Partition into connected components; keep only components with >= 2 owned cities,
+            # and iteratively peel degree<=1 non-city dead-end road stubs!
+            peeled_nodes: Set[Tuple[int, int]] = set()
+            seen_comp: Set[Tuple[int, int]] = set()
+            for start in sorted(valid_nodes):
+                if start in seen_comp:
+                    continue
+                comp: Set[Tuple[int, int]] = {start}
+                q_comp: deque[Tuple[int, int]] = deque([start])
+                seen_comp.add(start)
+                while q_comp:
+                    cx, cy = q_comp.popleft()
+                    for nx, ny in self._neighbors(cx, cy, 1):
+                        if (nx, ny) in valid_nodes and (nx, ny) not in seen_comp:
+                            seen_comp.add((nx, ny))
+                            comp.add((nx, ny))
+                            q_comp.append((nx, ny))
+
+                if sum(1 for pt in comp if pt in city_set) < 2:
+                    continue
+
+                adj_comp: Dict[Tuple[int, int], Set[Tuple[int, int]]] = {
+                    pt: {nb for nb in self._neighbors(pt[0], pt[1], 1) if nb in comp}
+                    for pt in comp
+                }
+                leaf_q: deque[Tuple[int, int]] = deque(
+                    pt for pt, nbs in adj_comp.items() if pt not in city_set and len(nbs) <= 1
+                )
+                removed: Set[Tuple[int, int]] = set()
+                while leaf_q:
+                    leaf = leaf_q.popleft()
+                    if leaf in removed or leaf in city_set:
+                        continue
+                    if len(adj_comp[leaf]) > 1:
+                        continue
+                    removed.add(leaf)
+                    for nb in list(adj_comp[leaf]):
+                        adj_comp[nb].discard(leaf)
+                        if nb not in city_set and nb not in removed and len(adj_comp[nb]) <= 1:
+                            leaf_q.append(nb)
+                    adj_comp[leaf].clear()
+
+                peeled_nodes.update(comp - removed)
+
+            active_cities = [pt for pt in city_nodes if pt in peeled_nodes]
+            if len(active_cities) < 2:
+                continue
+
+            # Shortest paths from each active city (prefer player-paved roads over natural map causeways)
+            dist_steps: Dict[Tuple[int, int], Dict[Tuple[int, int], int]] = {}
+            parents: Dict[Tuple[int, int], Dict[Tuple[int, int], Tuple[int, int]]] = {}
+            for src in active_cities:
+                best_cost: Dict[Tuple[int, int], Tuple[int, int]] = {src: (0, 0)}
+                par: Dict[Tuple[int, int], Tuple[int, int]] = {}
+                pq: List[Tuple[int, int, int, int]] = [(0, 0, src[0], src[1])]
+                while pq:
+                    steps_c, nat_c, cx, cy = heapq.heappop(pq)
+                    if (steps_c, nat_c) > best_cost.get((cx, cy), (999999, 999999)):
+                        continue
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if dx == 0 and dy == 0:
+                                continue
+                            nx, ny = cx + dx, cy + dy
+                            if (nx, ny) not in peeled_nodes:
+                                continue
+                            nt = self.grid[ny][nx]
+                            nat_pen = 1 if (nt.terrain == "road" and not nt.city_id) else 0
+                            cand = (steps_c + 1, nat_c + nat_pen)
+                            if cand < best_cost.get((nx, ny), (999999, 999999)):
+                                best_cost[(nx, ny)] = cand
+                                par[(nx, ny)] = (cx, cy)
+                                heapq.heappush(pq, (cand[0], cand[1], nx, ny))
+                dist_steps[src] = {pt: cost[0] for pt, cost in best_cost.items()}
+                parents[src] = par
+
+            corridor_nodes: Set[Tuple[int, int]] = set()
+            for i, cu in enumerate(active_cities):
+                for cv in active_cities[i + 1 :]:
+                    d_uv = dist_steps[cu].get(cv)
+                    if d_uv is None:
+                        continue
+                    # Skip pairs relayed right through an intermediate owned city
+                    relayed = any(
+                        cw != cu
+                        and cw != cv
+                        and dist_steps[cu].get(cw, 999999) + dist_steps[cw].get(cv, 999999) <= d_uv + 1
+                        for cw in active_cities
+                    )
+                    if relayed:
+                        continue
+
+                    cur = cv
+                    while cur != cu:
+                        corridor_nodes.add(cur)
+                        cur = parents[cu][cur]
+                    corridor_nodes.add(cu)
+
+                    # Include slight player-paved road detours (<= d_uv + 2) routed onto nearby resources
+                    for pt in peeled_nodes:
+                        pt_tile = self.grid[pt[1]][pt[0]]
+                        if pt_tile.road and pt_tile.terrain != "road":
+                            du = dist_steps[cu].get(pt, 999999)
+                            dv = dist_steps[cv].get(pt, 999999)
+                            if du + dv <= d_uv + 2:
+                                corridor_nodes.add(pt)
+
+            if not corridor_nodes:
+                continue
+
+            for rx, ry in sorted(corridor_nodes):
+                rt = self.grid[ry][rx]
+                if rt.territory_owner is None:
+                    rt.territory_owner = fid
+                self.reveal_around(fid, rx, ry, radius=1)
+
+            # Bridge diagonal corridor steps so orthogonal border rendering forms one continuous border!
+            for x1, y1 in sorted(corridor_nodes):
+                for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                    x2, y2 = x1 + dx, y1 + dy
+                    if (x2, y2) not in corridor_nodes or (x1, y1) >= (x2, y2):
+                        continue
+                    c1 = (x2, y1)
+                    c2 = (x1, y2)
+                    c1_owned = self._in_bounds(*c1) and self.grid[c1[1]][c1[0]].territory_owner == fid
+                    c2_owned = self._in_bounds(*c2) and self.grid[c2[1]][c2[0]].territory_owner == fid
+                    if c1_owned or c2_owned:
+                        continue
+
+                    corner_cands: List[Tuple[Tuple[int, int, int, int], int, int]] = []
+                    for idx, (cx, cy) in enumerate((c1, c2)):
+                        if not self._in_bounds(cx, cy):
+                            continue
+                        ct = self.grid[cy][cx]
+                        if ct.terrain in ("void", "chasm") or ct.city_id is not None or ct.territory_owner is not None:
+                            continue
+                        score = (
+                            1 if (ct.road or ct.terrain == "road") else 0,
+                            1 if ct.resource is not None else 0,
+                            1 if ct.terrain in ("field", "forest", "sand", "mountain", "swamp") else 0,
+                            -idx,
+                        )
+                        corner_cands.append((score, cx, cy))
+                    if corner_cands:
+                        corner_cands.sort(reverse=True)
+                        _, bx, by = corner_cands[0]
+                        self.grid[by][bx].territory_owner = fid
+                        self.reveal_around(fid, bx, by, radius=1)
+
+            newly_claimed = [
+                (x, y)
+                for y in range(self.size)
+                for x in range(self.size)
+                if self.grid[y][x].territory_owner == fid
+                and prev_owners.get((x, y)) != fid
+                and (x, y) not in base_city_tiles[fid]
+            ]
+            if newly_claimed:
+                res_tiles = [
+                    (x, y, self.grid[y][x].resource)
+                    for x, y in newly_claimed
+                    if self.grid[y][x].resource is not None
+                ]
+                for rx, ry, rname in res_tiles[:2]:
+                    self.pending_fx.append(
+                        {
+                            "type": "harvest",
+                            "at": [rx, ry],
+                            "color": fac.color,
+                            "text": f"🚩 {str(rname).upper()} YOURS!",
+                        }
+                    )
+                if not res_tiles:
+                    mx, my = newly_claimed[len(newly_claimed) // 2]
+                    self.pending_fx.append(
+                        {
+                            "type": "harvest",
+                            "at": [mx, my],
+                            "color": fac.color,
+                            "text": "🔗 BORDERS CONNECTED!",
+                        }
+                    )
+
     def _update_trade_networks(self) -> None:
-        """Compute Road & Port trade links from each faction's Capital to its other Cities."""
+        """Compute Road & Port trade links and merge connected city borders."""
+        self._sync_connected_road_borders()
         for c in self.cities.values():
             c.connected_to_capital = False
 
@@ -1739,7 +1985,10 @@ class GameEngine:
         tile = self.grid[y][x]
         if tile.city_id is not None or tile.road or tile.terrain == "road":
             return False, "Tile already has a road or city."
-        if tile.terrain not in ("field", "forest", "sand", "swamp"):
+        if tile.terrain == "mountain":
+            if "climbing" not in fac.techs:
+                return False, "Requires Climbing technology to pave a Mountain Pass road."
+        elif tile.terrain not in ("field", "forest", "sand", "swamp"):
             return False, "Roads can only be paved on passable land tiles."
         if tile.territory_owner is not None and not self.are_allied(
             faction_id, tile.territory_owner
@@ -1928,13 +2177,13 @@ class GameEngine:
         if fac.stars < action["cost"]:
             return False, "Not enough Stars."
 
-        owner_city: Optional[City] = None
-        for c in self.get_faction_cities(faction_id):
-            if max(abs(c.x - x), abs(c.y - y)) <= 1:
-                owner_city = c
-                break
-        if not owner_city:
-            return False, "No adjacent owned city found."
+        owned_cities = self.get_faction_cities(faction_id)
+        if not owned_cities:
+            return False, "You do not control any cities."
+        owner_city = min(
+            owned_cities,
+            key=lambda c: (max(abs(c.x - x), abs(c.y - y)), abs(c.x - x) + abs(c.y - y), c.id),
+        )
 
         fac.stars -= action["cost"]
         if action["consumes_resource"]:

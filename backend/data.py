@@ -681,8 +681,8 @@ TECHS: Dict[str, Dict[str, Any]] = {
         "tier": 2,
         "parent": "riding",
         "branch": "mobility",
-        "desc": "Pave Roads (2x speed)! Connecting Cities to Capital grants +1 Pop to both & +1★/cycle!",
-        "unlocks": ["Build Road", "Capital Trade"],
+        "desc": "Pave Roads (2x speed)! Connecting Cities merges borders, claims path resources & grants +1 Pop / +1★!",
+        "unlocks": ["Build Road", "Connected Borders", "Capital Trade"],
     },
     "chivalry": {
         "id": "chivalry",
