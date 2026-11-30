@@ -1188,7 +1188,70 @@ async def websocket_endpoint(ws: WebSocket):
                             rm_cfg["ai_difficulty"] = data["ai_difficulty"]
                         await game_server.broadcast_lobby()
 
+                elif msg_type == "refresh_lobby":
+                    if session.current_game_id is None:
+                        if data.get("name"):
+                            nm = str(data["name"]).strip()[:20]
+                            if nm:
+                                session.name = nm
+                        if data.get("tribe_id") in TRIBES:
+                            session.tribe_id = data["tribe_id"]
+                        loc_cfg = data.get("settings")
+                        if session.is_host and isinstance(loc_cfg, dict):
+                            rm_cfg = game_server.get_or_create_room(session.room_code).settings
+                            if loc_cfg.get("mode") in ("pvp", "coop", "ffa"):
+                                rm_cfg["mode"] = loc_cfg["mode"]
+                            if loc_cfg.get("win_condition") in ("domination", "glory"):
+                                rm_cfg["win_condition"] = loc_cfg["win_condition"]
+                            if loc_cfg.get("map_size") in MAP_SIZES:
+                                rm_cfg["map_size"] = loc_cfg["map_size"]
+                            if loc_cfg.get("map_shape") in MAP_SHAPES:
+                                rm_cfg["map_shape"] = loc_cfg["map_shape"]
+                            if "ai_count" in loc_cfg:
+                                raw_ai = int(loc_cfg["ai_count"])
+                                rm_cfg["ai_count"] = (
+                                    0
+                                    if rm_cfg["mode"] == "pvp"
+                                    else max(1, min(5, raw_ai or 3))
+                                    if rm_cfg["mode"] == "coop"
+                                    else max(0, min(5, raw_ai))
+                                )
+                            if loc_cfg.get("ai_difficulty") in ("easy", "normal", "hard"):
+                                rm_cfg["ai_difficulty"] = loc_cfg["ai_difficulty"]
+                    await game_server.broadcast_lobby()
+                    await ws.send_json(
+                        {"type": "toast", "level": "info", "text": "✓ Lobby & saved sessions refreshed!"}
+                    )
+
                 elif msg_type == "start_game":
+                    if data.get("name"):
+                        nm = str(data["name"]).strip()[:20]
+                        if nm:
+                            session.name = nm
+                    if data.get("tribe_id") in TRIBES:
+                        session.tribe_id = data["tribe_id"]
+                    loc_cfg = data.get("settings")
+                    if session.is_host and isinstance(loc_cfg, dict):
+                        rm_cfg = game_server.get_or_create_room(session.room_code).settings
+                        if loc_cfg.get("mode") in ("pvp", "coop", "ffa"):
+                            rm_cfg["mode"] = loc_cfg["mode"]
+                        if loc_cfg.get("win_condition") in ("domination", "glory"):
+                            rm_cfg["win_condition"] = loc_cfg["win_condition"]
+                        if loc_cfg.get("map_size") in MAP_SIZES:
+                            rm_cfg["map_size"] = loc_cfg["map_size"]
+                        if loc_cfg.get("map_shape") in MAP_SHAPES:
+                            rm_cfg["map_shape"] = loc_cfg["map_shape"]
+                        if "ai_count" in loc_cfg:
+                            raw_ai = int(loc_cfg["ai_count"])
+                            rm_cfg["ai_count"] = (
+                                0
+                                if rm_cfg["mode"] == "pvp"
+                                else max(1, min(5, raw_ai or 3))
+                                if rm_cfg["mode"] == "coop"
+                                else max(0, min(5, raw_ai))
+                            )
+                        if loc_cfg.get("ai_difficulty") in ("easy", "normal", "hard"):
+                            rm_cfg["ai_difficulty"] = loc_cfg["ai_difficulty"]
                     ok, info = await game_server.start_match(session)
                     if not ok:
                         await ws.send_json({"type": "toast", "level": "error", "text": info})

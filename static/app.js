@@ -482,10 +482,36 @@ function scheduleImmediateOnlineSync() {
   }, 85);
 }
 
+function isAnyMenuModalOpen() {
+  return Boolean(
+    state.drawerOpen ||
+      (elTechModal && !elTechModal.classList.contains("hidden")) ||
+      (elHeroModal && !elHeroModal.classList.contains("hidden")) ||
+      (elVictoryModal && !elVictoryModal.classList.contains("hidden")) ||
+      (elCreateLobbyModal && !elCreateLobbyModal.classList.contains("hidden")) ||
+      (elJoinLobbyModal && !elJoinLobbyModal.classList.contains("hidden"))
+  );
+}
+
+function buildCurrentLocalLobbyProfile() {
+  const cleanName = (elPlayerNameInput?.value || state.myName || "").trim().slice(0, 20);
+  const out = {
+    name: cleanName || state.myName || "Commander",
+    tribe_id: state.myTribe || "solaris",
+  };
+  if (state.isHost && state.lobby?.settings) {
+    out.settings = { ...state.lobby.settings };
+  }
+  return out;
+}
+
 async function syncOnlineNow() {
+  // STRICT BATTLE-ONLY SYNC: Never auto-sync in the Lobby, and never sync while a menu/modal is open!
   if (
     state.transport !== "online" ||
     !state.token ||
+    !state.game ||
+    isAnyMenuModalOpen() ||
     state.onlineSyncInFlight ||
     state.savingOutbox ||
     state.actionOutbox.length > 0 ||
@@ -502,14 +528,15 @@ async function syncOnlineNow() {
       body: JSON.stringify({
         token: state.token,
         room_code: state.roomCode,
-        known_seq: state.game ? state.lastServerSeq : 0,
+        known_seq: state.lastServerSeq,
       }),
     });
     if (res.ok) {
       const data = await res.json();
-      // Discard stale sync if user performed any local offline-first move while this sync was in flight!
+      // Discard stale sync if user performed any local offline-first move or opened a menu while in flight!
       if (
         syncEpoch !== state.localMutationEpoch ||
+        !state.game ||
         state.savingOutbox ||
         state.actionOutbox.length > 0
       ) {
@@ -530,6 +557,50 @@ async function syncOnlineNow() {
     state.onlineSyncInFlight = false;
   }
 }
+
+async function refreshLobbyNow() {
+  const localProfile = buildCurrentLocalLobbyProfile();
+  if (state.transport === "online") {
+    if (!state.token || state.onlineSyncInFlight) return;
+    state.onlineSyncInFlight = true;
+    try {
+      const res = await fetch("/api/online/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: state.token,
+          room_code: state.roomCode,
+          force_lobby: true,
+          local_profile: localProfile,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        state.connected = true;
+        elConnStatus.textContent = "Cloud Live";
+        elConnStatus.className = "conn-pill online";
+        (data.events || []).forEach((ev) => handleServerMessage(ev));
+        showToast("✓ Lobby & saved sessions refreshed!");
+      }
+    } catch {
+      showToast("Could not refresh Lobby right now.", "warn");
+    } finally {
+      state.onlineSyncInFlight = false;
+    }
+    return;
+  }
+
+  sendWS({ type: "refresh_lobby", ...localProfile });
+}
+
+["btnRefreshLobby", "btnRefreshSavedGames", "btnRefreshRoster", "btnRefreshBrowseLobbies"].forEach(
+  (id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.onclick = () => refreshLobbyNow();
+    }
+  }
+);
 
 function connectSupabaseRealtimeWS() {
   if (state.rtSocket) {
@@ -587,9 +658,11 @@ function connectSupabaseRealtimeWS() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg && msg.event === "broadcast") {
+        // Only auto-sync on Realtime broadcast when inside an active battle!
+        if (!state.game || isAnyMenuModalOpen()) return;
         const inner = msg.payload?.payload || msg.payload || {};
         if (inner.sender_token && inner.sender_token === state.token) {
-          return; // Ignore our own echo; we already executed offline-first!
+          return;
         }
         scheduleImmediateOnlineSync();
       }
@@ -604,10 +677,10 @@ function connectSupabaseRealtimeWS() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.transport === "online") {
+  if (!document.hidden && state.transport === "online" && state.game) {
     if (state.actionOutbox.length > 0) {
       flushActionOutbox();
-    } else {
+    } else if (!isAnyMenuModalOpen()) {
       syncOnlineNow();
     }
   }
@@ -1366,12 +1439,23 @@ function renderTribePicker() {
     `;
     btn.onclick = () => {
       state.myTribe = tribe.id;
-      sendWS({
-        type: "update_profile",
-        name: elPlayerNameInput.value.trim(),
-        tribe_id: tribe.id,
-      });
-      renderTribePicker();
+      if (state.lobby?.players) {
+        const me = state.lobby.players.find((p) => p.faction_id === state.myFactionId);
+        if (me) {
+          me.tribe_id = tribe.id;
+          me.tribe_name = tribe.name;
+          me.color = tribe.color;
+        }
+      }
+      // Pure local menu selection in online mode (no sync triggered on menu click!)
+      if (state.transport !== "online") {
+        sendWS({
+          type: "update_profile",
+          name: elPlayerNameInput.value.trim(),
+          tribe_id: tribe.id,
+        });
+      }
+      renderLobbyState();
     };
     elTribeSelectorGrid.appendChild(btn);
   });
@@ -1550,7 +1634,10 @@ function renderLobbyState() {
   if (isPvp && lobbyPlayerCount < 2) {
     const emptySlot = document.createElement("div");
     emptySlot.className = "lobby-player-row empty-slot";
-    emptySlot.textContent = `⏳ Waiting for Challenger #2 — Share ${state.lanUrl} on Wi-Fi`;
+    emptySlot.textContent =
+      state.transport === "online"
+        ? `⏳ Waiting for Challenger #2 — Share ${state.lanUrl} & tap 🔄 Refresh when they join`
+        : `⏳ Waiting for Challenger #2 — Share ${state.lanUrl} on Wi-Fi`;
     elLobbyPlayersList.appendChild(emptySlot);
   }
 
@@ -1601,31 +1688,41 @@ function renderLobbyState() {
   } else if (isPvp) {
     elBtnStartMatch.textContent = `⚔️ Launch ${lobbyPlayerCount}-Player PvP Battle`;
   } else {
-    elBtnStartMatch.textContent = "⚔️ Create & Launch LAN Battle";
+    elBtnStartMatch.textContent = "⚔️ Create & Launch Battle";
   }
 }
 
 function pushLobbySettings(overrideMode = null) {
-  if (!state.isHost) return;
+  if (!state.isHost || !state.lobby) return;
   const chosenMode = overrideMode || elSelMode.value;
   elSelMode.value = chosenMode;
 
   let aiVal = parseInt(elSelAiCount.value, 10);
+  if (isNaN(aiVal)) aiVal = 3;
   if (chosenMode === "pvp") {
     aiVal = 0;
   } else if (chosenMode === "coop" && aiVal === 0) {
     aiVal = 3;
   }
 
-  sendWS({
-    type: "update_settings",
+  // Update Lobby settings locally in 0ms without triggering network sync on menu click!
+  state.lobby.settings = {
+    ...state.lobby.settings,
     mode: chosenMode,
     map_shape: elSelMapShape.value,
     win_condition: elSelWin.value,
     map_size: elSelMapSize.value,
     ai_count: aiVal,
     ai_difficulty: elSelAiDiff.value,
-  });
+  };
+  renderLobbyState();
+
+  if (state.transport !== "online") {
+    sendWS({
+      type: "update_settings",
+      ...state.lobby.settings,
+    });
+  }
 }
 
 elModeTabs.forEach((tab) => {
@@ -1667,7 +1764,11 @@ elBtnToggleReady.onclick = () => {
   });
 };
 
-elBtnStartMatch.onclick = () => sendWS({ type: "start_game" });
+elBtnStartMatch.onclick = () =>
+  sendWS({
+    type: "start_game",
+    ...buildCurrentLocalLobbyProfile(),
+  });
 elBtnReturnLobbyTop.onclick = () => {
   const num = state.game?.match_number;
   sendWS({ type: "leave_to_lobby" });

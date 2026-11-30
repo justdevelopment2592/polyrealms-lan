@@ -905,46 +905,48 @@ html, body, #app {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: max(18px, env(safe-area-inset-top)) 20px calc(max(22px, env(safe-area-inset-bottom)) + 64px);
+  padding: max(12px, env(safe-area-inset-top)) 16px calc(max(16px, env(safe-area-inset-bottom)) + 24px);
   z-index: 30;
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
 }
 
 .lobby-container {
   width: 100%;
-  max-width: 1280px;
-  padding: 24px 28px;
-  margin: auto;
+  max-width: 1260px;
+  padding: 16px 20px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
+  overflow-x: hidden;
 }
 
 .lobby-hero {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding-bottom: 16px;
+  gap: 14px;
+  padding-bottom: 11px;
   border-bottom: 3px solid #293a5a;
   flex-wrap: wrap;
 }
 
 .logo-mark {
-  width: 56px;
-  height: 56px;
+  width: 48px;
+  height: 48px;
   background: linear-gradient(135deg, #2563eb, #10b981);
   border: 3px solid #facc15;
   box-shadow: 0 0 0 3px #020617, inset 3px 3px 0 rgba(255, 255, 255, 0.35);
   display: grid;
   place-items: center;
-  font-size: 1.8rem;
+  font-size: 1.55rem;
   font-weight: 900;
   flex-shrink: 0;
 }
 
 .lobby-hero h1 {
-  font-size: 1.9rem;
+  font-size: 1.65rem;
   letter-spacing: 0.04em;
   font-weight: 900;
   text-shadow: 0 3px 0 #020617;
@@ -954,24 +956,25 @@ html, body, #app {
   background: #1d4ed8;
   border: 2px solid #93c5fd;
   color: #eff6ff;
-  padding: 2px 9px;
-  font-size: 0.92rem;
+  padding: 2px 8px;
+  font-size: 0.84rem;
   vertical-align: middle;
   margin-left: 6px;
 }
 
 .subtitle {
   color: #cbd5e1;
-  font-size: 0.9rem;
-  margin-top: 3px;
+  font-size: 0.84rem;
+  margin-top: 2px;
 }
 
 .lan-banner-btn {
   margin-left: auto;
+  max-width: 100%;
   background: #064e3b;
   border: 3px solid #10b981;
   box-shadow: 0 0 0 2px #020617, 0 4px 0 2px #020617;
-  padding: 9px 16px;
+  padding: 7px 14px;
   color: var(--text-main);
   cursor: pointer;
   display: flex;
@@ -981,14 +984,18 @@ html, body, #app {
 }
 
 .lan-label {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   color: #6ee7b7;
   font-weight: 900;
   letter-spacing: 0.07em;
 }
 
 .lan-banner-btn strong {
-  font-size: 1.02rem;
+  font-size: 0.94rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
 }
 
 .copy-hint {
@@ -1275,20 +1282,20 @@ html, body, #app {
 }
 
 .lobby-view-tab {
-  min-height: 48px;
+  min-height: 40px;
   background: #0b1426;
   border: 3px solid #334768;
   box-shadow: 0 3px 0 #020617;
   color: #94a3b8;
-  font-size: 0.96rem;
+  font-size: 0.9rem;
   font-weight: 900;
   letter-spacing: 0.03em;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 7px 12px;
 }
 
 .lobby-view-tab.active {
@@ -1492,13 +1499,13 @@ html, body, #app {
 .new-battle-wrap {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 
 .mode-bar-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .mode-bar-header {
@@ -1510,20 +1517,21 @@ html, body, #app {
 .mode-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
+  gap: 10px;
 }
 
 .mode-tab {
   background: #0c1528;
   border: 3px solid #334768;
-  box-shadow: 0 0 0 2px #020617, 0 4px 0 2px #020617;
-  padding: 12px 14px;
+  box-shadow: 0 0 0 2px #020617, 0 3px 0 2px #020617;
+  padding: 8px 12px;
   color: var(--text-main);
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   text-align: left;
+  min-width: 0;
 }
 
 .mode-tab.active {
@@ -1532,7 +1540,7 @@ html, body, #app {
 }
 
 .mode-tab-icon {
-  font-size: 1.6rem;
+  font-size: 1.45rem;
   flex-shrink: 0;
 }
 
@@ -1540,32 +1548,34 @@ html, body, #app {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .mode-tab-body strong {
-  font-size: 0.96rem;
+  font-size: 0.92rem;
   font-weight: 900;
 }
 
 .mode-tab-body span {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   color: #cbd5e1;
 }
 
 /* Lobby 2-Column Grid */
 .lobby-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  gap: 16px;
 }
 
 .lobby-card {
-  padding: 20px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 11px;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 
 .card-head-row {
@@ -1577,12 +1587,12 @@ html, body, #app {
 }
 
 .lobby-card h2 {
-  font-size: 1.12rem;
+  font-size: 1.05rem;
   font-weight: 900;
 }
 
 .field-label {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   font-weight: 900;
   color: #93c5fd;
   text-transform: uppercase;
@@ -1591,20 +1601,27 @@ html, body, #app {
 
 .name-row {
   display: flex;
-  gap: 9px;
+  gap: 8px;
+  min-width: 0;
 }
 
-.name-row input, .setting-item select {
+.name-row input,
+.setting-item select {
   flex: 1;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   background: #0a1222;
   border: 3px solid #475c82;
   box-shadow: inset 3px 3px 0 rgba(0, 0, 0, 0.55);
-  padding: 10px 12px;
+  padding: 8px 10px;
   color: var(--text-main);
-  font-size: 0.92rem;
+  font-size: 0.86rem;
   font-weight: 700;
   outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .secondary-btn {
@@ -1612,30 +1629,40 @@ html, body, #app {
   color: white;
   border: 3px solid #64748b;
   box-shadow: 0 4px 0 #020617;
-  padding: 9px 16px;
+  padding: 8px 14px;
   font-weight: 900;
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   cursor: pointer;
   white-space: nowrap;
 }
 
+.refresh-lobby-btn {
+  border-color: #38bdf8 !important;
+  color: #e0f2fe !important;
+  background: #0c2340 !important;
+}
+
+.refresh-lobby-btn:hover {
+  background: #153863 !important;
+}
+
 .tribe-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
 }
 
 .tribe-option {
   background: #0b1426;
   border: 3px solid #2e4163;
   box-shadow: 0 0 0 2px #020617;
-  padding: 10px 12px;
+  padding: 8px 10px;
   cursor: pointer;
   text-align: left;
   color: var(--text-main);
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   min-width: 0;
   max-width: 100%;
 }
@@ -1651,8 +1678,8 @@ html, body, #app {
 
 .tribe-art-showcase {
   position: relative;
-  width: 58px;
-  height: 58px;
+  width: 50px;
+  height: 50px;
   background: #070d19;
   border: 2px solid #334768;
   display: grid;
@@ -1661,8 +1688,8 @@ html, body, #app {
 }
 
 .tribe-thumb {
-  width: 50px;
-  height: 50px;
+  width: 44px;
+  height: 44px;
   object-fit: contain;
 }
 
@@ -1774,9 +1801,13 @@ html, body, #app {
 .lobby-player-row.empty-slot {
   border-style: dashed;
   border-color: #334155;
-  color: #64748b;
-  font-size: 0.82rem;
+  color: #94a3b8;
+  font-size: 0.8rem;
   justify-content: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 
 .ready-pill {
@@ -1831,14 +1862,18 @@ html, body, #app {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 11px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .setting-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .setting-item.full-span {

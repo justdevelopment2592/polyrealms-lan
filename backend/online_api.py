@@ -710,7 +710,52 @@ async def online_sync(req: Request, body: Dict[str, Any]):
         cloud_store.upsert_session(sess)
 
     room = _ensure_room(cloud_store, rc)
-    if _sync_player_into_room(room, sess, now_epoch):
+    room_changed = _sync_player_into_room(room, sess, now_epoch)
+
+    # Apply any local-first Lobby profile/settings sent when user clicks Refresh!
+    local_prof = body.get("local_profile")
+    if isinstance(local_prof, dict) and not sess.get("current_game_id"):
+        me_p = next((p for p in room["players"] if p["token"] == sess["token"]), None)
+        new_nm = str(local_prof.get("name") or "").strip()[:20]
+        if new_nm and new_nm != sess["name"]:
+            sess["name"] = new_nm
+            if me_p:
+                me_p["name"] = new_nm
+            room_changed = True
+        new_tr = str(local_prof.get("tribe_id") or "")
+        if new_tr in TRIBES and new_tr != sess["tribe_id"]:
+            sess["tribe_id"] = new_tr
+            if me_p:
+                me_p["tribe_id"] = new_tr
+            room_changed = True
+        loc_cfg = local_prof.get("settings")
+        if isinstance(loc_cfg, dict) and me_p and me_p.get("is_host"):
+            settings = dict(room.get("settings") or default_room_settings())
+            if loc_cfg.get("mode") in ("pvp", "coop", "ffa"):
+                settings["mode"] = loc_cfg["mode"]
+            if loc_cfg.get("win_condition") in ("domination", "glory"):
+                settings["win_condition"] = loc_cfg["win_condition"]
+            if loc_cfg.get("map_size") in MAP_SIZES:
+                settings["map_size"] = loc_cfg["map_size"]
+            if loc_cfg.get("map_shape") in MAP_SHAPES:
+                settings["map_shape"] = loc_cfg["map_shape"]
+            if "ai_count" in loc_cfg:
+                raw_ai = int(loc_cfg["ai_count"])
+                settings["ai_count"] = (
+                    0
+                    if settings["mode"] == "pvp"
+                    else max(1, min(5, raw_ai or 3))
+                    if settings["mode"] == "coop"
+                    else max(0, min(5, raw_ai))
+                )
+            if loc_cfg.get("ai_difficulty") in ("easy", "normal", "hard"):
+                settings["ai_difficulty"] = loc_cfg["ai_difficulty"]
+            room["settings"] = settings
+            room_changed = True
+        if room_changed:
+            sess = cloud_store.upsert_session(sess)
+
+    if room_changed:
         room = cloud_store.upsert_room(room)
     share_url = _share_url_for(req, rc)
 
@@ -1053,15 +1098,48 @@ async def online_send(req: Request, body: Dict[str, Any]):
             cloud_store.broadcast_room_event(rc, "room_sync", {"ts": now_epoch})
         return {"ok": True, "events": events}
 
-    # 4. START NEW MATCH (WITH STRICT MARK READY CHECK!)
+    # 4. START NEW MATCH (APPLIES LOCAL-FIRST MENU SELECTIONS + STRICT MARK READY CHECK!)
     if msg_type == "start_game":
         if not me_entry or not me_entry.get("is_host"):
             return {"ok": False, "events": [{"type": "toast", "level": "error", "text": "Only the Room Host can launch a match."}]}
 
+        # Apply Host's local-first Commander Name, Realm & Settings sent with Launch!
+        if payload.get("name"):
+            clean_nm = str(payload["name"]).strip()[:20]
+            if clean_nm:
+                sess["name"] = clean_nm
+                me_entry["name"] = clean_nm
+        if payload.get("tribe_id") in TRIBES:
+            sess["tribe_id"] = payload["tribe_id"]
+            me_entry["tribe_id"] = payload["tribe_id"]
+
+        settings = dict(room.get("settings") or default_room_settings())
+        loc_cfg = payload.get("settings")
+        if isinstance(loc_cfg, dict):
+            if loc_cfg.get("mode") in ("pvp", "coop", "ffa"):
+                settings["mode"] = loc_cfg["mode"]
+            if loc_cfg.get("win_condition") in ("domination", "glory"):
+                settings["win_condition"] = loc_cfg["win_condition"]
+            if loc_cfg.get("map_size") in MAP_SIZES:
+                settings["map_size"] = loc_cfg["map_size"]
+            if loc_cfg.get("map_shape") in MAP_SHAPES:
+                settings["map_shape"] = loc_cfg["map_shape"]
+            if "ai_count" in loc_cfg:
+                raw_ai = int(loc_cfg["ai_count"])
+                settings["ai_count"] = (
+                    0
+                    if settings["mode"] == "pvp"
+                    else max(1, min(5, raw_ai or 3))
+                    if settings["mode"] == "coop"
+                    else max(0, min(5, raw_ai))
+                )
+            if loc_cfg.get("ai_difficulty") in ("easy", "normal", "hard"):
+                settings["ai_difficulty"] = loc_cfg["ai_difficulty"]
+            room["settings"] = settings
+
         lobby_players = [
             p for p in room.get("players", []) if not p.get("current_game_id")
         ]
-        settings = room.get("settings") or default_room_settings()
         mode = settings.get("mode", "coop")
         ai_count = 0 if mode == "pvp" else int(settings.get("ai_count", 3))
 

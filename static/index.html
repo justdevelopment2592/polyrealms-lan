@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>PolyRealms — Real-Time Isometric Strategy</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <div id="app">
@@ -183,6 +183,7 @@
             <div class="cloud-bar-controls">
               <button id="btnOpenCreateLobby" type="button" class="launch-btn compact-create-btn">＋ Create Lobby</button>
               <button id="btnOpenJoinLobby" type="button" class="secondary-btn compact-bar-btn">🔎 Join / Browse</button>
+              <button id="btnRefreshLobby" type="button" class="secondary-btn compact-bar-btn refresh-lobby-btn" title="Refresh Lobby Players, Lobbies &amp; Saved Sessions">🔄 Refresh</button>
             </div>
           </div>
 
@@ -232,7 +233,10 @@
               <h2>▶️ Active &amp; Saved Battles (Continue Mode)</h2>
               <p class="modal-sub">Matches automatically pause when all players leave to the Lobby and resume the instant you return.</p>
             </div>
-            <button id="btnBackToNewSetup" type="button" class="secondary-btn">＋ Setup New Match</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="btnRefreshSavedGames" type="button" class="secondary-btn compact-bar-btn refresh-lobby-btn">🔄 Refresh Sessions</button>
+              <button id="btnBackToNewSetup" type="button" class="secondary-btn compact-bar-btn">＋ Setup New Match</button>
+            </div>
           </div>
           <div id="savedGamesList" class="saved-games-list"></div>
         </section>
@@ -250,14 +254,14 @@
                 <span class="mode-tab-icon">⚔️</span>
                 <div class="mode-tab-body">
                   <strong>Person vs Person</strong>
-                  <span>Pure LAN PvP Duel • No AI</span>
+                  <span>Pure PvP Duel • No AI</span>
                 </div>
               </button>
               <button type="button" class="mode-tab active" data-mode="coop">
                 <span class="mode-tab-icon">🤝</span>
                 <div class="mode-tab-body">
                   <strong>Co-op Alliance</strong>
-                  <span>LAN Players Team Up vs AI</span>
+                  <span>Players Team Up vs AI</span>
                 </div>
               </button>
               <button type="button" class="mode-tab" data-mode="ffa">
@@ -293,8 +297,11 @@
             <!-- Right Column: LAN Roster, Map Topology & Match Rules -->
             <div class="lobby-card pixel-subbox">
               <div class="card-head-row">
-                <h2 id="rosterHeading">2. LAN Roster &amp; Map Topology</h2>
-                <span id="playerCountBadge" class="pixel-tag">1 Connected</span>
+                <h2 id="rosterHeading">2. Roster &amp; Map Topology</h2>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span id="playerCountBadge" class="pixel-tag">1 Connected</span>
+                  <button id="btnRefreshRoster" type="button" class="secondary-btn compact-bar-btn refresh-lobby-btn" title="Refresh Connected Players &amp; Sessions">🔄</button>
+                </div>
               </div>
 
               <div id="lobbyPlayersList" class="lobby-players"></div>
@@ -474,7 +481,10 @@
         </div>
 
         <div class="lobby-browser-section">
-          <div class="field-label" style="margin-bottom:6px">ACTIVE LOBBIES</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+            <div class="field-label">ACTIVE LOBBIES</div>
+            <button id="btnRefreshBrowseLobbies" type="button" class="secondary-btn compact-bar-btn refresh-lobby-btn">🔄 Refresh</button>
+          </div>
           <div id="availableLobbiesList" class="available-lobbies-list"></div>
         </div>
 
@@ -501,6 +511,6 @@
     <div id="toastContainer" class="toast-container"></div>
   </div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>
