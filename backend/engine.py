@@ -101,6 +101,7 @@ class GameEngine:
         win_condition: str = "domination",
         ai_count: int = 3,
         ai_difficulty: str = "normal",
+        _skip_init: bool = False,
     ):
         self.size = MAP_SIZES.get(map_size_key, 24)
         self.map_size_key = map_size_key
@@ -124,9 +125,10 @@ class GameEngine:
         self.pending_announcements: List[str] = []
         self.used_city_names: Set[str] = set()
 
-        self._setup_factions(players_config, ai_count, ai_difficulty)
-        self._generate_world()
-        self.recompute_all_scores()
+        if not _skip_init:
+            self._setup_factions(players_config, ai_count, ai_difficulty)
+            self._generate_world()
+            self.recompute_all_scores()
 
     # ------------------------------------------------------------------
     # Unit Spec Lookup (Standard Units + 24 Heroes)
@@ -2377,3 +2379,210 @@ class GameEngine:
             "fx": visible_fx,
             "winner": self.winner_info,
         }
+
+    # ------------------------------------------------------------------
+    # Cloud / Database Snapshot Save & Restore (Supabase & Continue Mode)
+    # ------------------------------------------------------------------
+    def to_snapshot(self) -> Dict[str, Any]:
+        now = time.monotonic()
+        grid_snap: List[List[Dict[str, Any]]] = []
+        for row in self.grid:
+            r_list: List[Dict[str, Any]] = []
+            for t in row:
+                cell: Dict[str, Any] = {"t": t.terrain}
+                if t.resource:
+                    cell["r"] = t.resource
+                if t.building:
+                    cell["b"] = t.building
+                if t.city_id:
+                    cell["c"] = t.city_id
+                if t.territory_owner:
+                    cell["o"] = t.territory_owner
+                if t.ruin:
+                    cell["ruin"] = True
+                if t.road:
+                    cell["rd"] = True
+                r_list.append(cell)
+            grid_snap.append(r_list)
+
+        factions_snap = [
+            {
+                "id": f.id,
+                "name": f.name,
+                "tribe_id": f.tribe_id,
+                "color": f.color,
+                "is_ai": f.is_ai,
+                "ai_difficulty": f.ai_difficulty,
+                "player_token": f.player_token,
+                "connected": f.connected,
+                "alive": f.alive,
+                "stars": f.stars,
+                "techs": sorted(f.techs),
+                "explored": [[ex, ey] for ex, ey in f.explored],
+                "kills": f.kills,
+                "score": f.score,
+                "score_breakdown": f.score_breakdown,
+                "sanctum_pop_claimed": f.sanctum_pop_claimed,
+            }
+            for f in self.factions.values()
+        ]
+
+        cities_snap = [
+            {
+                "id": c.id,
+                "name": c.name,
+                "x": c.x,
+                "y": c.y,
+                "owner": c.owner,
+                "level": c.level,
+                "pop": c.pop,
+                "is_capital": c.is_capital,
+                "original_owner": c.original_owner,
+                "connected_to_capital": c.connected_to_capital,
+                "trade_rewarded_factions": sorted(c.trade_rewarded_factions),
+            }
+            for c in self.cities.values()
+        ]
+
+        units_snap = [
+            {
+                "id": u.id,
+                "type": u.type,
+                "owner": u.owner,
+                "x": u.x,
+                "y": u.y,
+                "hp": u.hp,
+                "max_hp": u.max_hp,
+                "hero_id": u.hero_id,
+                "embarked": u.embarked,
+                "veteran": u.veteran,
+                "kills": u.kills,
+                "home_city_id": u.home_city_id,
+                "cd_rem": max(0.0, round(u.ready_at - now, 2)),
+                "cooldown_duration": u.cooldown_duration,
+                "ab_rem": max(0.0, round(u.ability_ready_at - now, 2)),
+                "ability_cd_duration": u.ability_cd_duration,
+            }
+            for u in self.units.values()
+        ]
+
+        return {
+            "v": 1,
+            "size": self.size,
+            "map_size_key": self.map_size_key,
+            "map_shape": self.map_shape,
+            "mode": self.mode,
+            "win_condition": self.win_condition,
+            "glory_target": self.glory_target,
+            "ai_difficulty": self.ai_difficulty,
+            "income_timer": round(self.income_timer, 3),
+            "cycle_count": self.cycle_count,
+            "status": self.status,
+            "winner_info": self.winner_info,
+            "used_city_names": sorted(self.used_city_names),
+            "grid": grid_snap,
+            "factions": factions_snap,
+            "cities": cities_snap,
+            "units": units_snap,
+        }
+
+    @classmethod
+    def from_snapshot(cls, snap: Dict[str, Any]) -> "GameEngine":
+        eng = cls(
+            players_config=[],
+            map_size_key=snap.get("map_size_key", "medium"),
+            map_shape=snap.get("map_shape", "continents"),
+            mode=snap.get("mode", "coop"),
+            win_condition=snap.get("win_condition", "domination"),
+            ai_count=0,
+            ai_difficulty=snap.get("ai_difficulty", "normal"),
+            _skip_init=True,
+        )
+        eng.size = int(snap.get("size", eng.size))
+        eng.glory_target = int(snap.get("glory_target", 4000))
+        eng.income_timer = float(snap.get("income_timer", 0.0))
+        eng.cycle_count = int(snap.get("cycle_count", 1))
+        eng.status = str(snap.get("status", "playing"))
+        eng.winner_info = snap.get("winner_info")
+        eng.used_city_names = set(snap.get("used_city_names", []))
+
+        eng.grid = []
+        for y, row in enumerate(snap.get("grid", [])):
+            t_row: List[Tile] = []
+            for x, cell in enumerate(row):
+                t_row.append(
+                    Tile(
+                        x=x,
+                        y=y,
+                        terrain=cell.get("t", "field"),
+                        resource=cell.get("r"),
+                        building=cell.get("b"),
+                        city_id=cell.get("c"),
+                        territory_owner=cell.get("o"),
+                        ruin=bool(cell.get("ruin", False)),
+                        road=bool(cell.get("rd", False)) or cell.get("t") == "road",
+                    )
+                )
+            eng.grid.append(t_row)
+
+        for fd in snap.get("factions", []):
+            fac = Faction(
+                id=fd["id"],
+                name=fd["name"],
+                tribe_id=fd["tribe_id"],
+                color=fd["color"],
+                is_ai=bool(fd.get("is_ai", False)),
+                ai_difficulty=fd.get("ai_difficulty", "normal"),
+                player_token=fd.get("player_token"),
+                connected=bool(fd.get("connected", True)),
+                alive=bool(fd.get("alive", True)),
+                stars=int(fd.get("stars", 5)),
+                techs=set(fd.get("techs", [])),
+                explored={tuple(pt) for pt in fd.get("explored", [])},
+                kills=int(fd.get("kills", 0)),
+                score=int(fd.get("score", 0)),
+                score_breakdown=dict(fd.get("score_breakdown", {})),
+                sanctum_pop_claimed=bool(fd.get("sanctum_pop_claimed", False)),
+            )
+            eng.factions[fac.id] = fac
+
+        for cd in snap.get("cities", []):
+            city = City(
+                id=cd["id"],
+                name=cd["name"],
+                x=int(cd["x"]),
+                y=int(cd["y"]),
+                owner=cd.get("owner"),
+                level=int(cd.get("level", 1)),
+                pop=int(cd.get("pop", 0)),
+                is_capital=bool(cd.get("is_capital", False)),
+                original_owner=cd.get("original_owner"),
+                connected_to_capital=bool(cd.get("connected_to_capital", False)),
+                trade_rewarded_factions=set(cd.get("trade_rewarded_factions", [])),
+            )
+            eng.cities[city.id] = city
+
+        now = time.monotonic()
+        for ud in snap.get("units", []):
+            unit = Unit(
+                id=ud["id"],
+                type=ud["type"],
+                owner=ud["owner"],
+                x=int(ud["x"]),
+                y=int(ud["y"]),
+                hp=int(ud["hp"]),
+                max_hp=int(ud["max_hp"]),
+                hero_id=ud.get("hero_id"),
+                embarked=bool(ud.get("embarked", False)),
+                veteran=bool(ud.get("veteran", False)),
+                kills=int(ud.get("kills", 0)),
+                home_city_id=ud.get("home_city_id"),
+                ready_at=now + float(ud.get("cd_rem", 0.0)),
+                cooldown_duration=float(ud.get("cooldown_duration", 3.0)),
+                ability_ready_at=now + float(ud.get("ab_rem", 0.0)),
+                ability_cd_duration=float(ud.get("ability_cd_duration", 10.0)),
+            )
+            eng.units[unit.id] = unit
+
+        eng.recompute_all_scores()
+        return eng

@@ -996,6 +996,111 @@ html, body, #app {
   font-weight: 700;
 }
 
+/* Cloud Room Switcher & Session Recovery Strip */
+.cloud-session-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 10px;
+}
+
+.cloud-bar-item {
+  background: rgba(11, 20, 38, 0.92);
+  border: 2px solid #2e4266;
+  box-shadow: 0 3px 0 #020617;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-bar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 170px;
+  flex: 1;
+}
+
+.cloud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  background: rgba(37, 99, 235, 0.22);
+  border: 2px solid #60a5fa;
+  color: #dbeafe;
+  padding: 2px 8px;
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+}
+
+.recovery-key-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  background: rgba(245, 158, 11, 0.16);
+  border: 2px solid #fbbf24;
+  color: #fef3c7;
+  padding: 3px 9px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.recovery-key-pill:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.mini-copy-tag {
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  padding: 1px 5px;
+  font-size: 0.66rem;
+  color: #fde68a;
+  text-transform: uppercase;
+}
+
+.cloud-hint {
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+
+.cloud-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.cloud-bar-controls input {
+  width: 126px;
+  background: #16223b;
+  border: 2px solid #475c82;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45);
+  padding: 6px 8px;
+  color: var(--text-main);
+  font-size: 0.8rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  outline: none;
+}
+
+.cloud-bar-controls input:focus {
+  border-color: var(--px-border-cyan);
+}
+
+.compact-bar-btn {
+  padding: 6px 10px !important;
+  font-size: 0.76rem !important;
+  min-height: 32px !important;
+  white-space: nowrap;
+}
+
 /* Lobby Top Switcher: New Battle vs Continue Saved Matches */
 .lobby-view-bar {
   display: grid;

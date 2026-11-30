@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import socket
 import time
 import uuid
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.ai import AIController
+from backend.cloud_store import _generate_recovery_code
 from backend.data import (
     HARVEST_ACTIONS,
     HEROES,
@@ -28,6 +30,7 @@ from backend.data import (
     UNITS,
 )
 from backend.engine import GameEngine
+from backend.online_api import is_online_serverless_mode, online_router
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -99,6 +102,7 @@ class PlayerSession:
     token: str
     faction_id: str
     name: str
+    recovery_code: str = ""
     tribe_id: str = "solaris"
     ready: bool = False
     is_host: bool = False
@@ -314,6 +318,7 @@ class LANGameServer:
             )
         return {
             "type": "lobby_state",
+            "room_code": "LAN",
             "in_game": viewer.current_game_id is not None and viewer.current_game_id in self.games,
             "current_game_id": viewer.current_game_id,
             "lan_url": self.lan_url(),
@@ -428,6 +433,7 @@ class LANGameServer:
                 token=new_token,
                 faction_id=f"p_{uuid.uuid4().hex[:6]}",
                 name=name,
+                recovery_code=_generate_recovery_code(),
                 tribe_id=default_tribe,
                 ready=False,
                 is_host=False,
@@ -438,6 +444,31 @@ class LANGameServer:
             self.sessions[new_token] = sess
             self._ensure_host_assigned()
             return sess
+
+    def restore_by_recovery_code(
+        self, ws: WebSocket, current: PlayerSession, raw_code: str
+    ) -> Tuple[Optional[PlayerSession], str]:
+        code = raw_code.strip().upper()
+        if not code:
+            return None, "Enter a Commander Recovery Key (e.g. PR-8K4M2X)."
+        target = next(
+            (s for s in self.sessions.values() if s.recovery_code.upper() == code),
+            None,
+        )
+        if not target:
+            return None, f"No saved session found for '{code}'."
+        if target.token != current.token:
+            current.ws = None
+            if not any(
+                current.faction_id in m.engine.factions for m in self.games.values()
+            ):
+                self.sessions.pop(current.token, None)
+            target.ws = ws
+        if target.current_game_id and target.current_game_id not in self.games:
+            target.current_game_id = None
+            target.spectator = False
+        self._ensure_host_assigned()
+        return target, f"Restored Commander {target.name} ({target.recovery_code})!"
 
     async def handle_disconnect(self, token: str) -> None:
         sess = self.sessions.get(token)
@@ -704,13 +735,14 @@ game_server = LANGameServer()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    game_server._loop_task = asyncio.create_task(game_server.tick_loop())
-    print("\n" + "=" * 62)
-    print("  ⚔️  POLYREALMS LAN — Real-Time Strategy Server Ready!")
-    print(f"  🏠 Local Host URL : http://localhost:{game_server.port}")
-    print(f"  📡 LAN Join URL   : {game_server.lan_url()}")
-    print("  🔒 Access Policy  : LAN / Private Network Only")
-    print("=" * 62 + "\n")
+    if not is_online_serverless_mode():
+        game_server._loop_task = asyncio.create_task(game_server.tick_loop())
+        print("\n" + "=" * 62)
+        print("  ⚔️  POLYREALMS — Real-Time Strategy Server Ready!")
+        print(f"  🏠 Local Host URL : http://localhost:{game_server.port}")
+        print(f"  📡 LAN Join URL   : {game_server.lan_url()}")
+        print("  ☁️  Cloud Ready    : Vercel + Supabase Online Router Enabled")
+        print("=" * 62 + "\n")
     try:
         yield
     finally:
@@ -718,16 +750,28 @@ async def lifespan(app: FastAPI):
             game_server._loop_task.cancel()
 
 
-app = FastAPI(title="PolyRealms LAN", lifespan=lifespan)
+app = FastAPI(title="PolyRealms", lifespan=lifespan)
+app.include_router(online_router)
+
+
+def _allow_request_origin(client_host: Optional[str], path: str = "") -> bool:
+    if (
+        is_online_serverless_mode()
+        or os.environ.get("ALLOW_INTERNET") == "1"
+        or path == "/api/config"
+        or path.startswith("/api/online")
+    ):
+        return True
+    return is_lan_address(client_host)
 
 
 @app.middleware("http")
 async def enforce_lan_only(request: Request, call_next):
     client_host = request.client.host if request.client else None
-    if not is_lan_address(client_host):
+    if not _allow_request_origin(client_host, request.url.path):
         return JSONResponse(
             status_code=403,
-            content={"error": "LAN access only. External connections are blocked."},
+            content={"error": "LAN access only. Set ALLOW_INTERNET=1 or deploy to Vercel for WAN play."},
         )
     return await call_next(request)
 
@@ -745,7 +789,7 @@ async def api_info():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     client_host = ws.client.host if ws.client else None
-    if not is_lan_address(client_host):
+    if not _allow_request_origin(client_host, "/ws"):
         await ws.close(code=1008, reason="LAN access only")
         return
 
@@ -765,6 +809,8 @@ async def websocket_endpoint(ws: WebSocket):
             "type": "welcome",
             "token": session.token,
             "faction_id": session.faction_id,
+            "recovery_code": session.recovery_code,
+            "room_code": "LAN",
             "name": session.name,
             "tribe_id": session.tribe_id,
             "is_host": session.is_host,
@@ -802,7 +848,56 @@ async def websocket_endpoint(ws: WebSocket):
             async with game_server.lock:
                 game_server._ensure_host_assigned()
 
-                if msg_type == "chat":
+                if msg_type == "restore_session":
+                    restored, msg = game_server.restore_by_recovery_code(
+                        ws, session, str(data.get("recovery_code", ""))
+                    )
+                    if restored is None:
+                        await ws.send_json({"type": "toast", "level": "error", "text": msg})
+                    else:
+                        session = restored
+                        act_m = (
+                            game_server.games.get(session.current_game_id)
+                            if session.current_game_id
+                            else None
+                        )
+                        await ws.send_json(
+                            {
+                                "type": "welcome",
+                                "token": session.token,
+                                "faction_id": session.faction_id,
+                                "recovery_code": session.recovery_code,
+                                "room_code": "LAN",
+                                "name": session.name,
+                                "tribe_id": session.tribe_id,
+                                "is_host": session.is_host,
+                                "spectator": session.spectator,
+                                "lan_url": game_server.lan_url(),
+                                "catalog": {
+                                    "tribes": TRIBES,
+                                    "heroes": HEROES,
+                                    "tech_branches": TECH_BRANCHES,
+                                    "techs": TECHS,
+                                    "units": UNITS,
+                                    "harvest_actions": HARVEST_ACTIONS,
+                                    "map_sizes": MAP_SIZES,
+                                    "map_shapes": MAP_SHAPES,
+                                },
+                                "chat_scope": (
+                                    f"Match #{act_m.number} Chat" if act_m else "Lobby Chat"
+                                ),
+                                "chat_history": (
+                                    act_m.chat_history if act_m else game_server.chat_history
+                                ),
+                                "battle_logs": act_m.battle_logs if act_m else [],
+                            }
+                        )
+                        await ws.send_json({"type": "toast", "level": "success", "text": msg})
+                        await game_server.broadcast_lobby()
+                        if act_m is not None:
+                            await game_server.broadcast_game_state(act_m.id)
+
+                elif msg_type == "chat":
                     raw_text = str(data.get("text", "")).strip()
                     if raw_text:
                         tribe = TRIBES.get(session.tribe_id, TRIBES["solaris"])

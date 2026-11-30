@@ -10,9 +10,27 @@ import { IsoRenderer } from "./renderer/IsoRenderer.js";
 
 const STORAGE_TOKEN_KEY = "polyrealms_lan_token";
 const STORAGE_NAME_KEY = "polyrealms_lan_name";
+const STORAGE_ROOM_KEY = "polyrealms_room_code";
+const STORAGE_RECOVERY_KEY = "polyrealms_recovery_code";
+
+function readInitialRoomCode() {
+  const q = new URLSearchParams(window.location.search).get("room");
+  const raw = q || localStorage.getItem(STORAGE_ROOM_KEY) || "ARENA1";
+  const cleaned = String(raw).replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 10);
+  return cleaned || "ARENA1";
+}
 
 const state = {
+  transport: "lan_ws", // "lan_ws" | "online"
   ws: null,
+  rtSocket: null,
+  rtHeartbeatTimer: null,
+  onlineSyncTimer: null,
+  onlineSyncInFlight: false,
+  supabaseUrl: "",
+  supabaseAnonKey: "",
+  roomCode: readInitialRoomCode(),
+  recoveryCode: localStorage.getItem(STORAGE_RECOVERY_KEY) || "",
   connected: false,
   token:
     sessionStorage.getItem(STORAGE_TOKEN_KEY) ||
@@ -38,6 +56,9 @@ const state = {
   preferredSanctum: null, // [x, y] of selected Hero Sanctum establishment
   selectedSkillId: null,
   unreadChat: 0,
+  currentChatScope: "Lobby Chat",
+  seenChatIds: new Set(),
+  seenBattleLogIds: new Set(),
 };
 
 const canvas = document.getElementById("gameCanvas");
@@ -90,6 +111,17 @@ let battleEventCount = 0;
 // Lobby & Continue Mode Elements
 const elLobbyOverlay = document.getElementById("lobbyOverlay");
 const elLobbyLanUrl = document.getElementById("lobbyLanUrl");
+const elArenaModeBadge = document.getElementById("arenaModeBadge");
+const elShareUrlLabel = document.getElementById("shareUrlLabel");
+const elRoomControlCard = document.getElementById("roomControlCard");
+const elActiveRoomBadge = document.getElementById("activeRoomBadge");
+const elRoomCodeInput = document.getElementById("roomCodeInput");
+const elBtnJoinRoom = document.getElementById("btnJoinRoom");
+const elBtnRandomRoom = document.getElementById("btnRandomRoom");
+const elBtnCopyRecoveryCode = document.getElementById("btnCopyRecoveryCode");
+const elMyRecoveryCodeLabel = document.getElementById("myRecoveryCodeLabel");
+const elRestoreCodeInput = document.getElementById("restoreCodeInput");
+const elBtnRestoreSession = document.getElementById("btnRestoreSession");
 const elBtnViewNewBattle = document.getElementById("btnViewNewBattle");
 const elBtnViewSavedMatches = document.getElementById("btnViewSavedMatches");
 const elSavedGamesCount = document.getElementById("savedGamesCount");
@@ -246,7 +278,60 @@ function showToast(text, level = "info") {
   setTimeout(() => div.remove(), 3500);
 }
 
-// ---------------- WebSocket Connection ----------------
+// ---------------- Dual Transport: Local LAN WebSocket & Cloud Vercel + Supabase Realtime ----------------
+function syncTransportBadges() {
+  const isOnline = state.transport === "online";
+  if (elArenaModeBadge) {
+    elArenaModeBadge.textContent = isOnline ? "ONLINE CLOUD" : "LAN ARENA";
+  }
+  if (elShareUrlLabel) {
+    elShareUrlLabel.textContent = isOnline
+      ? "🌐 SHARE ONLINE ROOM LINK"
+      : "📡 SHARE LAN JOIN URL";
+  }
+  if (elRoomControlCard) {
+    elRoomControlCard.classList.toggle("hidden", !isOnline);
+  }
+  if (elActiveRoomBadge) {
+    elActiveRoomBadge.textContent = state.roomCode;
+  }
+  if (elRoomCodeInput && !elRoomCodeInput.value) {
+    elRoomCodeInput.value = state.roomCode;
+  }
+  if (elMyRecoveryCodeLabel && state.recoveryCode) {
+    elMyRecoveryCodeLabel.textContent = state.recoveryCode;
+  }
+}
+
+async function bootConnection() {
+  syncTransportBadges();
+  try {
+    const res = await fetch(
+      `/api/config?room=${encodeURIComponent(state.roomCode)}`,
+      { cache: "no-store" }
+    );
+    if (res.ok) {
+      const cfg = await res.json();
+      state.transport = cfg.transport || "lan_ws";
+      if (cfg.room_code) state.roomCode = cfg.room_code;
+      state.supabaseUrl = cfg.supabase_url || "";
+      state.supabaseAnonKey = cfg.supabase_anon_key || "";
+      if (cfg.share_url && state.transport === "online") {
+        state.lanUrl = cfg.share_url;
+      }
+    }
+  } catch {
+    state.transport = "lan_ws";
+  }
+
+  syncTransportBadges();
+  if (state.transport === "online") {
+    await connectOnline();
+  } else {
+    connectWS();
+  }
+}
+
 function connectWS() {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams();
@@ -280,10 +365,276 @@ function connectWS() {
   };
 }
 
-function sendWS(payload) {
+async function connectOnline() {
+  localStorage.setItem(STORAGE_ROOM_KEY, state.roomCode);
+  const urlObj = new URL(window.location.href);
+  if (urlObj.searchParams.get("room") !== state.roomCode) {
+    urlObj.searchParams.set("room", state.roomCode);
+    window.history.replaceState({}, "", urlObj.toString());
+  }
+  syncTransportBadges();
+
+  try {
+    const res = await fetch("/api/online/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        room_code: state.roomCode,
+        token: state.token,
+        name: state.myName,
+      }),
+    });
+    const data = await res.json();
+    state.connected = true;
+    elConnStatus.textContent = "Cloud Live";
+    elConnStatus.className = "conn-pill online";
+    (data.events || []).forEach(handleServerMessage);
+  } catch {
+    state.connected = false;
+    elConnStatus.textContent = "Reconnecting...";
+    elConnStatus.className = "conn-pill offline";
+  }
+
+  startOnlineSyncLoop();
+  connectSupabaseRealtimeWS();
+}
+
+function startOnlineSyncLoop() {
+  if (state.onlineSyncTimer) clearInterval(state.onlineSyncTimer);
+  state.onlineSyncTimer = setInterval(() => {
+    if (!document.hidden) {
+      syncOnlineNow();
+    }
+  }, 1800);
+}
+
+let rtSyncDebounce = null;
+function scheduleImmediateOnlineSync() {
+  if (rtSyncDebounce) return;
+  rtSyncDebounce = setTimeout(() => {
+    rtSyncDebounce = null;
+    syncOnlineNow();
+  }, 75);
+}
+
+async function syncOnlineNow() {
+  if (state.transport !== "online" || !state.token || state.onlineSyncInFlight) {
+    return;
+  }
+  state.onlineSyncInFlight = true;
+  try {
+    const res = await fetch("/api/online/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: state.token,
+        room_code: state.roomCode,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (!state.connected) {
+        state.connected = true;
+        elConnStatus.textContent = "Cloud Live";
+        elConnStatus.className = "conn-pill online";
+      }
+      (data.events || []).forEach(handleServerMessage);
+    }
+  } catch {
+    state.connected = false;
+    elConnStatus.textContent = "Reconnecting...";
+    elConnStatus.className = "conn-pill offline";
+  } finally {
+    state.onlineSyncInFlight = false;
+  }
+}
+
+function connectSupabaseRealtimeWS() {
+  if (state.rtSocket) {
+    try {
+      state.rtSocket.onclose = null;
+      state.rtSocket.close();
+    } catch {}
+    state.rtSocket = null;
+  }
+  if (state.rtHeartbeatTimer) {
+    clearInterval(state.rtHeartbeatTimer);
+    state.rtHeartbeatTimer = null;
+  }
+  if (!state.supabaseUrl || !state.supabaseAnonKey) return;
+
+  let wsBase;
+  try {
+    const u = new URL(state.supabaseUrl);
+    const proto = u.protocol === "http:" ? "ws:" : "wss:";
+    wsBase = `${proto}//${u.host}/realtime/v1/websocket?apikey=${encodeURIComponent(
+      state.supabaseAnonKey
+    )}&vsn=1.0.0`;
+  } catch {
+    return;
+  }
+
+  const topic = `realtime:polyrealms_${state.roomCode}`;
+  const rt = new WebSocket(wsBase);
+  state.rtSocket = rt;
+
+  rt.onopen = () => {
+    rt.send(
+      JSON.stringify({
+        topic,
+        event: "phx_join",
+        payload: { config: { broadcast: { self: false } } },
+        ref: "1",
+      })
+    );
+    state.rtHeartbeatTimer = setInterval(() => {
+      if (rt.readyState === WebSocket.OPEN) {
+        rt.send(
+          JSON.stringify({
+            topic: "phoenix",
+            event: "heartbeat",
+            payload: {},
+            ref: String(Date.now()),
+          })
+        );
+      }
+    }, 25000);
+  };
+
+  rt.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg && msg.event === "broadcast") {
+        scheduleImmediateOnlineSync();
+      }
+    } catch {}
+  };
+
+  rt.onclose = () => {
+    if (state.transport === "online") {
+      setTimeout(connectSupabaseRealtimeWS, 3500);
+    }
+  };
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.transport === "online") {
+    syncOnlineNow();
+  }
+});
+
+async function sendWS(payload) {
+  if (state.transport === "online") {
+    try {
+      const res = await fetch("/api/online/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: state.token,
+          room_code: state.roomCode,
+          payload,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        (data.events || []).forEach(handleServerMessage);
+      }
+    } catch {
+      showToast("Network hiccup — retrying cloud sync...", "warn");
+    }
+    return;
+  }
+
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     state.ws.send(JSON.stringify(payload));
   }
+}
+
+async function switchOnlineRoom(nextRoomRaw) {
+  const cleaned = String(nextRoomRaw || "")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toUpperCase()
+    .slice(0, 10);
+  if (!cleaned) {
+    showToast("Enter an alphanumeric Room Code (e.g. ARENA1).", "warn");
+    return;
+  }
+  state.roomCode = cleaned;
+  if (elRoomCodeInput) elRoomCodeInput.value = cleaned;
+  await connectOnline();
+  showToast(`Joined Online Room ${cleaned}!`);
+}
+
+async function restoreSessionByKey(rawKey) {
+  const key = String(rawKey || "").trim().toUpperCase();
+  if (!key) {
+    showToast("Enter your Commander Save Key (e.g. PR-8K4M2X).", "warn");
+    return;
+  }
+  if (state.transport === "online") {
+    try {
+      const res = await fetch("/api/online/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recovery_code: key,
+          room_code: state.roomCode,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        (data.events || []).forEach(handleServerMessage);
+        if (elRestoreCodeInput) elRestoreCodeInput.value = "";
+      }
+    } catch {
+      showToast("Could not reach Cloud Save service.", "error");
+    }
+    return;
+  }
+
+  sendWS({ type: "restore_session", recovery_code: key });
+  if (elRestoreCodeInput) elRestoreCodeInput.value = "";
+}
+
+if (elBtnJoinRoom) {
+  elBtnJoinRoom.onclick = () => switchOnlineRoom(elRoomCodeInput?.value);
+}
+if (elRoomCodeInput) {
+  elRoomCodeInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      switchOnlineRoom(elRoomCodeInput.value);
+    }
+  });
+}
+if (elBtnRandomRoom) {
+  elBtnRandomRoom.onclick = () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    switchOnlineRoom(code);
+  };
+}
+if (elBtnCopyRecoveryCode) {
+  elBtnCopyRecoveryCode.onclick = () => {
+    if (!state.recoveryCode) return;
+    navigator.clipboard?.writeText(state.recoveryCode);
+    showToast(`Copied Commander Save Key: ${state.recoveryCode}`);
+  };
+}
+if (elBtnRestoreSession) {
+  elBtnRestoreSession.onclick = () =>
+    restoreSessionByKey(elRestoreCodeInput?.value);
+}
+if (elRestoreCodeInput) {
+  elRestoreCodeInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      restoreSessionByKey(elRestoreCodeInput.value);
+    }
+  });
 }
 
 function getUnitSpecClient(unit) {
@@ -300,7 +651,16 @@ function handleServerMessage(msg) {
     sessionStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
     localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
     state.myFactionId = msg.faction_id;
+    if (msg.recovery_code) {
+      state.recoveryCode = msg.recovery_code;
+      localStorage.setItem(STORAGE_RECOVERY_KEY, msg.recovery_code);
+    }
+    if (msg.room_code && msg.room_code !== "LAN") {
+      state.roomCode = msg.room_code;
+      localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+    }
     state.myName = msg.name;
+    localStorage.setItem(STORAGE_NAME_KEY, msg.name);
     state.myTribe = msg.tribe_id || "solaris";
     state.isHost = msg.is_host;
     state.spectator = msg.spectator;
@@ -311,12 +671,18 @@ function handleServerMessage(msg) {
     elPlayerNameInput.value = state.myName;
     elHudLanUrl.textContent = state.lanUrl;
     elLobbyLanUrl.textContent = state.lanUrl;
+    syncTransportBadges();
 
     renderTribePicker();
     resetPlayerChat(msg.chat_history || [], msg.chat_scope || "Lobby Chat");
     resetBattleLogs(msg.battle_logs || []);
   } else if (msg.type === "lobby_state") {
     state.lobby = msg;
+    if (msg.room_code && msg.room_code !== "LAN" && msg.room_code !== state.roomCode) {
+      state.roomCode = msg.room_code;
+      localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      syncTransportBadges();
+    }
     state.lanUrl = msg.lan_url || state.lanUrl;
     elHudLanUrl.textContent = state.lanUrl;
     elLobbyLanUrl.textContent = state.lanUrl;
@@ -389,6 +755,24 @@ function handleServerMessage(msg) {
 
     if (msg.status === "ended" && msg.winner && !state.victoryDismissed) {
       renderVictoryModal(msg.winner, msg.leaderboard);
+    }
+  } else if (msg.type === "sync_chat_snapshot") {
+    const nextScope = msg.chat_scope || "Lobby Chat";
+    const incomingChat = msg.chat_history || [];
+    if (nextScope !== state.currentChatScope) {
+      resetPlayerChat(incomingChat, nextScope);
+    } else {
+      for (const m of incomingChat) {
+        if (m && m.id && !state.seenChatIds.has(m.id)) {
+          appendChatMessage(m, true);
+        }
+      }
+    }
+    const incomingLogs = msg.battle_logs || [];
+    for (const entry of incomingLogs) {
+      if (entry && entry.id && !state.seenBattleLogIds.has(entry.id)) {
+        appendBattleLog(entry);
+      }
     }
   } else if (msg.type === "chat_message") {
     appendChatMessage(msg.message, true);
@@ -744,7 +1128,8 @@ document.getElementById("btnDismissVictory").onclick = () => {
 
 function copyLanUrl() {
   navigator.clipboard?.writeText(state.lanUrl);
-  showToast(`Copied LAN Join URL: ${state.lanUrl}`);
+  const label = state.transport === "online" ? "Invite Link" : "LAN Join URL";
+  showToast(`Copied ${label}: ${state.lanUrl}`);
   const hint = document.getElementById("copyHintText");
   if (hint) {
     hint.textContent = "✓ Copied to Clipboard!";
@@ -763,6 +1148,8 @@ function escapeHtml(str) {
 }
 
 function resetPlayerChat(history, scopeLabel = "Lobby Chat") {
+  state.currentChatScope = scopeLabel;
+  state.seenChatIds.clear();
   elChatHeaderTitle.textContent = scopeLabel;
   elChatMessages.innerHTML = "";
   if (!history.length) {
@@ -776,6 +1163,10 @@ function resetPlayerChat(history, scopeLabel = "Lobby Chat") {
 
 function appendChatMessage(m, isLive = false) {
   if (!m) return;
+  if (m.id) {
+    if (state.seenChatIds.has(m.id)) return;
+    state.seenChatIds.add(m.id);
+  }
   const hint = document.getElementById("emptyChatHint");
   if (hint) hint.remove();
 
@@ -799,6 +1190,7 @@ function appendChatMessage(m, isLive = false) {
 }
 
 function resetBattleLogs(logs) {
+  state.seenBattleLogIds.clear();
   elBattleLogMessages.innerHTML = "";
   battleEventCount = 0;
   if (!logs.length) {
@@ -812,6 +1204,10 @@ function resetBattleLogs(logs) {
 
 function appendBattleLog(entry) {
   if (!entry) return;
+  if (entry.id) {
+    if (state.seenBattleLogIds.has(entry.id)) return;
+    state.seenBattleLogIds.add(entry.id);
+  }
   const hint = document.getElementById("emptyBattleHint");
   if (hint) hint.remove();
 
@@ -2303,5 +2699,5 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-connectWS();
+bootConnection();
 requestAnimationFrame(loop);

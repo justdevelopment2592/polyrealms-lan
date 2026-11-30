@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>PolyRealms LAN — Real-Time Isometric Strategy</title>
+  <title>PolyRealms — Real-Time Isometric Strategy</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -158,14 +158,42 @@
         <div class="lobby-hero">
           <div class="logo-mark">◆</div>
           <div class="hero-titles">
-            <h1>POLYREALMS <span class="accent-tag">LAN ARENA</span></h1>
-            <p class="subtitle">6 Original Realms • 24 Bespoke Heroes • Strategic Routes &amp; Corner Capitals</p>
+            <h1>POLYREALMS <span id="arenaModeBadge" class="accent-tag">ARENA</span></h1>
+            <p class="subtitle">6 Original Realms • 24 Bespoke Heroes • Cloud Save &amp; Cross-Device Multiplayer</p>
           </div>
-          <button id="btnCopyLanLobby" class="lan-banner-btn" type="button" title="Copy URL for other players on your Wi-Fi/LAN">
-            <span class="lan-label">📡 SHARE LAN JOIN URL</span>
+          <button id="btnCopyLanLobby" class="lan-banner-btn" type="button" title="Copy Invite URL for other players">
+            <span id="shareUrlLabel" class="lan-label">📡 SHARE INVITE LINK</span>
             <strong id="lobbyLanUrl">http://127.0.0.1:8000</strong>
             <span class="copy-hint" id="copyHintText">Tap to Copy Link</span>
           </button>
+        </div>
+
+        <!-- Cloud Room Switcher & Cross-Device Session Save/Restore Strip -->
+        <div class="cloud-session-bar">
+          <div id="roomControlCard" class="cloud-bar-item room-control-card hidden">
+            <div class="cloud-bar-meta">
+              <span class="cloud-pill">🌐 ROOM <strong id="activeRoomBadge">ARENA1</strong></span>
+              <span class="cloud-hint">Share link or enter same Room Code to play together online</span>
+            </div>
+            <div class="cloud-bar-controls">
+              <input id="roomCodeInput" type="text" maxlength="10" placeholder="Room Code..." />
+              <button id="btnJoinRoom" type="button" class="secondary-btn compact-bar-btn">Join Room</button>
+              <button id="btnRandomRoom" type="button" class="secondary-btn compact-bar-btn" title="Create a fresh private Room Code">🎲 New</button>
+            </div>
+          </div>
+
+          <div id="sessionRecoveryCard" class="cloud-bar-item recovery-control-card">
+            <div class="cloud-bar-meta">
+              <button id="btnCopyRecoveryCode" type="button" class="recovery-key-pill" title="Copy your Commander Save Key to restore your session & saved matches on any device">
+                🔑 Save Key: <strong id="myRecoveryCodeLabel">PR-••••••</strong> <span class="mini-copy-tag">Copy</span>
+              </button>
+              <span class="cloud-hint">Restore your Commander &amp; saved battles on any browser/device</span>
+            </div>
+            <div class="cloud-bar-controls">
+              <input id="restoreCodeInput" type="text" maxlength="12" placeholder="PR-XXXXXX" />
+              <button id="btnRestoreSession" type="button" class="secondary-btn compact-bar-btn">Restore Save</button>
+            </div>
+          </div>
         </div>
 
         <!-- Top-Level Lobby View Switcher: New Battle vs Continue Saved Matches -->

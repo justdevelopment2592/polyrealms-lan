@@ -1,10 +1,15 @@
-# PolyRealms LAN ⚔️
+# PolyRealms ⚔️ — Online Cloud & Local LAN Strategy
 
-A real-time isometric grid strategy game built for **LAN multiplayer** (`Person vs Person`, `Co-op vs AI`, and `Free-for-All`) using **Python (FastAPI + WebSockets)** and an offline-capable **HTML5 Canvas ES-module** renderer.
+A real-time isometric grid strategy game (`Person vs Person`, `Co-op vs AI`, and `Free-for-All`) built with **Python (FastAPI)** and a zero-dependency **HTML5 Canvas ES-module** renderer.
+
+Runs seamlessly in **two modes** from the exact same codebase:
+1. **🌐 Online Multiplayer & Cloud Saves (`polyrealms.just-developer.online`)**: 100% serverless **Vercel + Supabase Postgres + Supabase Realtime WebSocket Broadcast** with shareable Room Codes (`?room=ARENA1`) and cross-device **Commander Save Keys (`PR-XXXXXX`)**.
+2. **📡 Offline Local Wi-Fi / LAN Multiplayer (`python run.py`)**: Binds to `0.0.0.0:8000` with native `/ws` WebSockets and zero external CDN requirements.
+
+---
 
 ## Highlights
 
-- **100% Offline-Capable LAN Multiplayer**: Binds to `0.0.0.0` so anyone on the same Wi-Fi / local network can join directly in their desktop or mobile browser via the displayed LAN Join URL — zero external CDN dependencies and automatic WAN IP blocking.
 - **6 Original Realms & 24 Bespoke Heroes**:
   - **Solaris** (*Centurion, Hierophant, Artificer, Winged Seraph*)
   - **Frostheim** (*Bearskin Berserker, Frostwing Valkyrie, Runestone Shaman, Mammoth Warlord*)
@@ -12,25 +17,48 @@ A real-time isometric grid strategy game built for **LAN multiplayer** (`Person 
   - **Crimsonvale** (*Shadow Assassin, Dragon Samurai, Lotus Monk, Celestial Onmyoji*)
   - **Emeraldia** (*Tide-Caller Druid, Flintlock Corsair, Jade Totem Guardian, Lagoon Siren*)
   - **Obsidian** (*Arch-Lich, Abyssal Warlock, Death Knight, Obsidian Behemoth*)
-- **Separate `🏛️ Hero Sanctum` Establishment**: Construct a dedicated Hero Sanctum (`1/1` limit, relocatable via Destroy) inside your territory to summon your Realm's 4 unique Heroes with custom active abilities.
-- **18-Skill Radial Constellation Skill Tree**: Unlock **Imperial Roads** (link cities to your Capital for `+1 Pop` & `+1★/cycle`), **Martial Warfare** (`+0.6 ATK`), **Bastion Defense** (`+0.6 DEF`), **High Seas Fleet** (`+0.8 Naval ATK/DEF`), **Spirit Recycling** (convert units into Stars), **Hall of Legends**, and **Heroic Ascension**.
-- **5 Strategic Map Topologies & Equal Village Spawning**: Choose **Continents & Lakes**, **✚ Crossroads Crucible**, **🛤️ Strategic Canyon Routes**, **⬢ Hexagonal Isle**, or **🌉 Twin Bridges Chasm** across sizes from `18×18` up to `36×36`, with corner-most Capitals and equal neutral villages per player sector.
-- **Multi-Match Continue Mode & Scoped Chat**: Pause/save ongoing battles to return to the Main Lobby, launch or spectate additional matches, and chat per lobby/match alongside separated Battle Logs.
+- **Separate `🏛️ Hero Sanctum` Establishment**: Build 1 dedicated Hero Sanctum (`1/1` max, relocatable by destroying it first for `+2★` salvage) inside your territory to summon your Realm's 4 unique Heroes.
+- **18-Skill Radial Constellation Skill Tree**: Unlock **Imperial Roads** (link cities to Capital for `+1 Pop` & `+1★/cycle`), **Martial Warfare** (`+0.6 ATK`), **Bastion Defense** (`+0.6 DEF`), **High Seas Fleet** (`+0.8 Naval ATK/DEF`), **Spirit Recycling** (convert units into Stars), **Hall of Legends**, and **Heroic Ascension**.
+- **5 Strategic Map Topologies & Equal Village Spawning**: **Continents & Lakes**, **✚ Crossroads Crucible**, **🛤️ Strategic Canyon Routes**, **⬢ Hexagonal Isle**, and **🌉 Twin Bridges Chasm** (`18×18` to `36×36`), with equal neutral villages per player corner.
+- **Persistent Cloud Sessions & Continue Mode**: Pause/save ongoing matches anytime (`⏸️ Save & Lobby`), copy your **`🔑 Save Key: PR-XXXXXX`**, and restore your Commander & saved battles on any browser or device!
 
-## Quick Start
+---
+
+## ☁️ Deploying Online (`polyrealms.just-developer.online` on Vercel + Supabase)
+
+### 1. Supabase Database Setup (1 minute)
+1. Open your Supabase project (or create a free project in your org) -> **SQL Editor**.
+2. Paste and run [`supabase/schema.sql`](./supabase/schema.sql) to create `polyrealms_sessions`, `polyrealms_rooms`, and `polyrealms_matches`.
+3. In **Project Settings → API**, copy:
+   - `Project URL` (`SUPABASE_URL`)
+   - `anon` `public` key (`SUPABASE_ANON_KEY`)
+   - `service_role` secret key (`SUPABASE_SERVICE_ROLE_KEY`)
+
+### 2. Vercel Project & Subdomain (`polyrealms.just-developer.online`)
+1. Go to **Vercel Dashboard → Add New → Project** and import `justdevelopment2592/polyrealms-lan`.
+2. Add these **Environment Variables** before clicking **Deploy**:
+   - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co`
+   - `SUPABASE_ANON_KEY` = `<your-anon-public-key>`
+   - `SUPABASE_SERVICE_ROLE_KEY` = `<your-service-role-secret-key>`
+3. Once deployed, open **Project Settings → Domains** in Vercel and add:
+   - **`polyrealms.just-developer.online`** *(If `just-developer.online` uses Vercel DNS on your account, Vercel provisions SSL automatically; if DNS is external, add a `CNAME` record for `polyrealms` pointing to `cname.vercel-dns.com`).*
+
+### How Players Connect & Restore Saves Online
+- **Play Together Over the Internet**: Open `https://polyrealms.just-developer.online/?room=ARENA1` (or click **🎲 New** to generate a private Room Code) and tap **Share Online Room Link** to invite friends anywhere in the world.
+- **Save & Restore Sessions Across Devices**: Every player receives a **`🔑 Save Key: PR-XXXXXX`** in the Lobby. Enter that key in **Restore Save** on any laptop, tablet, or phone to restore your Commander identity and resume all paused **Continue Mode** battles!
+
+---
+
+## 📡 Local Wi-Fi / LAN Quick Start
 
 ```bash
 # 1. Create a virtual environment & install dependencies
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 2. Launch the LAN server
+# 2. Launch the local LAN server
 .venv/bin/python run.py --port 8000
 ```
-
-1. Open `http://localhost:8000` on the host device.
-2. Share the **LAN Join URL** shown in the Lobby banner (e.g. `http://192.168.x.x:8000`) with other players on your Wi-Fi / LAN.
-3. Have all connected challengers click **Mark Ready**, choose your map shape & mode, and launch the battle!
 
 ## Running Tests
 

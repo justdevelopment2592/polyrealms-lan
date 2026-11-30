@@ -466,6 +466,138 @@ class PolyRealmsTests(unittest.TestCase):
                     f"Unequal neutral villages across players in {shape}: {vals}",
                 )
 
+    def test_engine_snapshot_roundtrip(self) -> None:
+        eng = GameEngine(
+            players_config=[
+                {"faction_id": "p1", "name": "CloudHost", "tribe_id": "solaris"},
+                {"faction_id": "p2", "name": "CloudGuest", "tribe_id": "frostheim"},
+            ],
+            map_size_key="small",
+            map_shape="continents",
+            mode="pvp",
+            ai_count=0,
+        )
+        fac = eng.factions["p1"]
+        fac.stars = 60
+        fac.techs.update(["riding", "roads", "spirituality", "hero_sanctum"])
+
+        # Build a Hero Sanctum + summon a Hero + pave a road
+        cap = eng.get_faction_cities("p1")[0]
+        sx, sy = cap.x + 1, cap.y
+        if eng.unit_at(sx, sy):
+            sy = cap.y + 1
+            sx = cap.x
+        eng.grid[sy][sx].terrain = "field"
+        eng.grid[sy][sx].building = None
+        eng.grid[sy][sx].resource = None
+        eng.grid[sy][sx].territory_owner = "p1"
+        ok_sanc, err_s = eng.harvest_tile("p1", sx, sy, "build_sanctum")
+        self.assertTrue(ok_sanc, err_s)
+
+        ok_hero, err_h = eng.summon_hero("p1", "solaris_centurion", sx, sy)
+        self.assertTrue(ok_hero, err_h)
+
+        snap = eng.to_snapshot()
+        restored = GameEngine.from_snapshot(snap)
+
+        self.assertEqual(restored.size, eng.size)
+        self.assertEqual(restored.map_shape, eng.map_shape)
+        self.assertEqual(restored.factions["p1"].stars, fac.stars)
+        self.assertEqual(restored.factions["p1"].techs, fac.techs)
+        self.assertEqual(restored.grid[sy][sx].building, "hero_sanctum")
+        self.assertEqual(len(restored.units), len(eng.units))
+        self.assertEqual(restored.factions["p1"].explored, fac.explored)
+
+        # Ensure restored engine can continue advancing ticks cleanly
+        restored.tick(8.5)
+        self.assertGreaterEqual(restored.cycle_count, 2)
+
+    def test_online_vercel_api_and_recovery_code_restore(self) -> None:
+        import json
+
+        async def post_json(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+            body_bytes = json.dumps(payload).encode("utf-8")
+            sent = False
+            responses: List[Dict[str, Any]] = []
+
+            async def receive() -> Dict[str, Any]:
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body_bytes, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(message: Dict[str, Any]) -> None:
+                responses.append(message)
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "https",
+                "path": path,
+                "raw_path": path.encode("utf-8"),
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/json"), (b"host", b"polyrealms.just-developer.online")],
+                "client": ("203.0.113.42", 443),  # Public internet IP allowed on /api/online/*
+                "server": ("polyrealms.just-developer.online", 443),
+            }
+            await app(scope, receive, send)
+            self.assertEqual(responses[0]["status"], 200)
+            full_body = b"".join(m.get("body", b"") for m in responses if m["type"] == "http.response.body")
+            return json.loads(full_body.decode("utf-8"))
+
+        async def run_online_flow() -> None:
+            room_code = "TESTRM9"
+            # 1. Connect from public internet IP
+            c_res = await post_json("/api/online/connect", {"room_code": room_code, "name": "JustinCloud"})
+            events = c_res["events"]
+            welcome = next(e for e in events if e["type"] == "welcome")
+            token = welcome["token"]
+            rec_code = welcome["recovery_code"]
+            self.assertTrue(rec_code.startswith("PR-"))
+
+            # 2. Launch Co-op Match online
+            s_res = await post_json(
+                "/api/online/send",
+                {"token": token, "room_code": room_code, "payload": {"type": "start_game"}},
+            )
+            game_ev = next(e for e in s_res["events"] if e["type"] == "game_state")
+            game_id = game_ev["game_id"]
+
+            # 3. Save & Leave to Lobby (Continue Mode persisted in CloudStore)
+            l_res = await post_json(
+                "/api/online/send",
+                {"token": token, "room_code": room_code, "payload": {"type": "leave_to_lobby"}},
+            )
+            lobby_ev = next(e for e in l_res["events"] if e["type"] == "lobby_state")
+            self.assertFalse(lobby_ev["in_game"])
+            self.assertTrue(any(g["id"] == game_id for g in lobby_ev["saved_games"]))
+
+            # 4. Restore Commander & Saved Match on a brand-new device using PR-XXXXXX Save Key!
+            r_res = await post_json(
+                "/api/online/restore",
+                {"recovery_code": rec_code, "room_code": room_code},
+            )
+            r_welcome = next(e for e in r_res["events"] if e["type"] == "welcome")
+            self.assertEqual(r_welcome["token"], token)
+            self.assertEqual(r_welcome["name"], "JustinCloud")
+
+            # 5. Resume saved match from CloudStore
+            cont_res = await post_json(
+                "/api/online/send",
+                {
+                    "token": r_welcome["token"],
+                    "room_code": room_code,
+                    "payload": {"type": "continue_game", "game_id": game_id},
+                },
+            )
+            resumed_ev = next(e for e in cont_res["events"] if e["type"] == "game_state")
+            self.assertEqual(resumed_ev["game_id"], game_id)
+
+        asyncio.run(run_online_flow())
+
 
 if __name__ == "__main__":
     unittest.main()
