@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+tools/agent-sprite-forge/
+tools/forge_out/
+tools/raw_sprites/
+.DS_Store

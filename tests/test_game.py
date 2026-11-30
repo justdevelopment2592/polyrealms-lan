@@ -1,0 +1,471 @@
+"""End-to-end tests for PolyRealms LAN: 24 Bespoke Heroes, Corner Capitals, Map Shapes, Strict Ready & Continue Mode."""
+
+import asyncio
+import time
+import unittest
+from collections import deque
+from typing import Any, Dict, List
+
+from backend.ai import AIController
+from backend.data import HEROES, MAP_SHAPES, TRIBES
+from backend.engine import INCOME_INTERVAL, GameEngine
+from backend.main import LANGameServer, app, is_lan_address
+
+
+class FakeWebSocket:
+    def __init__(self) -> None:
+        self.sent: List[Dict[str, Any]] = []
+
+    async def send_json(self, payload: Dict[str, Any]) -> None:
+        self.sent.append(payload)
+
+
+class PolyRealmsTests(unittest.TestCase):
+    def test_lan_ip_guard(self) -> None:
+        self.assertTrue(is_lan_address("127.0.0.1"))
+        self.assertTrue(is_lan_address("::1"))
+        self.assertTrue(is_lan_address("192.168.1.42"))
+        self.assertTrue(is_lan_address("10.0.0.15"))
+        self.assertTrue(is_lan_address("172.16.5.9"))
+        self.assertTrue(is_lan_address("fe80::1%en0"))
+        self.assertFalse(is_lan_address("8.8.8.8"))
+        self.assertFalse(is_lan_address("1.1.1.1"))
+        self.assertFalse(is_lan_address("203.0.113.5"))
+        self.assertFalse(is_lan_address(""))
+
+    def test_24_truly_unique_heroes_and_abilities(self) -> None:
+        self.assertEqual(len(HEROES), 24)
+        seen_classes = set()
+        seen_abilities = set()
+        for tid, tspec in TRIBES.items():
+            self.assertEqual(len(tspec["heroes"]), 4)
+            for hid in tspec["heroes"]:
+                h = HEROES[hid]
+                self.assertEqual(h["tribe_id"], tid)
+                self.assertNotIn(h["class_name"], seen_classes)
+                self.assertNotIn(h["ability_id"], seen_abilities)
+                seen_classes.add(h["class_name"])
+                seen_abilities.add(h["ability_id"])
+
+        # Summon & cast Crimsonvale's Shadow Assassin + Obsidian's Arch-Lich via separate Hero Sanctums!
+        eng = GameEngine(
+            players_config=[
+                {"faction_id": "p1", "name": "Kuro", "tribe_id": "crimsonvale"},
+                {"faction_id": "p2", "name": "Mal", "tribe_id": "obsidian"},
+            ],
+            map_size_key="small",
+            map_shape="continents",
+            mode="pvp",
+            ai_count=0,
+        )
+        eng.factions["p1"].stars = 80
+        eng.factions["p2"].stars = 80
+        p1_cap = eng.get_faction_cities("p1")[0]
+        p2_cap = eng.get_faction_cities("p2")[0]
+
+        # Heroes CANNOT be summoned without a separate Hero Sanctum establishment!
+        ok_no_sanctum, _ = eng.summon_hero("p1", "crimsonvale_assassin")
+        self.assertFalse(ok_no_sanctum)
+
+        # Unlock Spirit Recycling -> Hall of Legends & build Hero Sanctums on territory tiles
+        for fid, cap in [("p1", p1_cap), ("p2", p2_cap)]:
+            eng.factions[fid].techs.update(["free_spirit", "hero_sanctum"])
+            sx, sy = next(
+                (nx, ny)
+                for nx, ny in eng._neighbors(cap.x, cap.y, 1)
+                if eng.grid[ny][nx].territory_owner == fid
+                and eng.grid[ny][nx].city_id is None
+                and eng.grid[ny][nx].terrain in ("field", "forest", "sand", "mountain", "swamp")
+            )
+            eng.grid[sy][sx].ruin = False
+            ok_sanc, msg_sanc = eng.harvest_tile(fid, sx, sy, "build_sanctum")
+            self.assertTrue(ok_sanc, msg_sanc)
+
+        # Attempting to build a 2nd Hero Sanctum while 1 exists MUST fail!
+        p1_sanc = eng.get_faction_sanctums("p1")[0]
+        second_tile = next(
+            (nx, ny)
+            for nx, ny in eng._neighbors(p1_cap.x, p1_cap.y, 1)
+            if (nx, ny) != p1_sanc
+            and eng.grid[ny][nx].territory_owner == "p1"
+            and eng.grid[ny][nx].city_id is None
+            and eng.grid[ny][nx].terrain in ("field", "forest", "sand", "mountain", "swamp")
+        )
+        eng.grid[second_tile[1]][second_tile[0]].ruin = False
+        ok_dup, _ = eng.harvest_tile("p1", second_tile[0], second_tile[1], "build_sanctum")
+        self.assertFalse(ok_dup)
+
+        # Destroying the existing Sanctum allows placing it at the new tile!
+        ok_destroy, _ = eng.destroy_sanctum("p1", p1_sanc[0], p1_sanc[1])
+        self.assertTrue(ok_destroy)
+        self.assertEqual(len(eng.get_faction_sanctums("p1")), 0)
+        ok_relocate, _ = eng.harvest_tile("p1", second_tile[0], second_tile[1], "build_sanctum")
+        self.assertTrue(ok_relocate)
+        self.assertEqual(eng.get_faction_sanctums("p1"), [second_tile])
+
+        ok_sum1, _ = eng.summon_hero("p1", "crimsonvale_assassin")
+        ok_sum2, _ = eng.summon_hero("p2", "obsidian_lich")
+        self.assertTrue(ok_sum1)
+        self.assertTrue(ok_sum2)
+
+        assassin = next(u for u in eng.units.values() if u.hero_id == "crimsonvale_assassin")
+        lich = next(u for u in eng.units.values() if u.hero_id == "obsidian_lich")
+
+        # Place an enemy warrior near Assassin, wound it, and execute!
+        victim = eng._spawn_unit_internal(
+            unit_type="warrior",
+            owner="p2",
+            x=assassin.x,
+            y=min(eng.size - 2, assassin.y + 1),
+            home_city_id=p2_cap.id,
+            ready_at=time.monotonic(),
+        )
+        victim.hp = 9
+        eng.reveal_around("p1", victim.x, victim.y, radius=2)
+        assassin.ready_at = time.monotonic() + 5.0
+        assassin.ability_ready_at = time.monotonic() - 1.0
+        ok_exec, _ = eng.use_hero_ability("p1", assassin.id)
+        self.assertTrue(ok_exec)
+        self.assertNotIn(victim.id, eng.units)
+        # Execute kill resets Assassin's move cooldown!
+        self.assertLessEqual(assassin.ready_at, time.monotonic() + 0.05)
+
+        # Arch-Lich (Flying!) drains & raises a slain enemy into a friendly Warrior!
+        prey_x = max(1, lich.x - 1)
+        prey_y = lich.y
+        eng.grid[prey_y][prey_x].terrain = "field"
+        if eng.unit_at(prey_x, prey_y):
+            del eng.units[eng.unit_at(prey_x, prey_y).id]
+        prey = eng._spawn_unit_internal(
+            unit_type="warrior",
+            owner="p1",
+            x=prey_x,
+            y=prey_y,
+            home_city_id=p1_cap.id,
+            ready_at=time.monotonic(),
+        )
+        prey.hp = 4
+        lich.ability_ready_at = time.monotonic() - 1.0
+        ok_soul, _ = eng.use_hero_ability("p2", lich.id)
+        self.assertTrue(ok_soul)
+        risen = eng.unit_at(prey_x, prey_y)
+        self.assertIsNotNone(risen)
+        self.assertEqual(risen.owner, "p2")
+
+    def test_4_player_corner_capitals_and_map_shapes(self) -> None:
+        players = [
+            {"faction_id": "p1", "name": "NW", "tribe_id": "solaris"},
+            {"faction_id": "p2", "name": "SE", "tribe_id": "frostheim"},
+            {"faction_id": "p3", "name": "NE", "tribe_id": "dunewind"},
+            {"faction_id": "p4", "name": "SW", "tribe_id": "obsidian"},
+        ]
+        eng_corners = GameEngine(
+            players_config=players,
+            map_size_key="small",
+            map_shape="continents",
+            mode="pvp",
+            ai_count=0,
+        )
+        s = eng_corners.size
+        cap_coords = {
+            (c.x, c.y) for c in eng_corners.cities.values() if c.is_capital
+        }
+        self.assertEqual(
+            cap_coords,
+            {(1, 1), (s - 2, s - 2), (s - 2, 1), (1, s - 2)},
+        )
+
+        # Verify every map shape creates valid land-connected routes between capitals!
+        for shape_key in MAP_SHAPES:
+            eng = GameEngine(
+                players_config=players,
+                map_size_key="small",
+                map_shape=shape_key,
+                mode="pvp",
+                ai_count=0,
+            )
+            caps = [(c.x, c.y) for c in eng.cities.values() if c.is_capital]
+            self.assertEqual(len(caps), 4)
+            start = caps[0]
+            visited = {start}
+            q = deque([start])
+            while q:
+                cx, cy = q.popleft()
+                for nx, ny in eng._neighbors(cx, cy, 1):
+                    if (nx, ny) not in visited and eng.grid[ny][nx].terrain not in (
+                        "water",
+                        "void",
+                        "chasm",
+                    ):
+                        visited.add((nx, ny))
+                        q.append((nx, ny))
+            for target_cap in caps[1:]:
+                self.assertIn(
+                    target_cap,
+                    visited,
+                    f"Capital {target_cap} not reachable over land in shape '{shape_key}'",
+                )
+
+    def test_engine_world_actions_and_scoring(self) -> None:
+        players = [
+            {"faction_id": "p1", "name": "Alice", "tribe_id": "solaris"},
+            {"faction_id": "p2", "name": "Bob", "tribe_id": "dunewind"},
+        ]
+        eng = GameEngine(
+            players_config=players,
+            map_size_key="medium",
+            mode="coop",
+            win_condition="domination",
+            ai_count=2,
+            ai_difficulty="normal",
+        )
+        self.assertEqual(len(eng.factions), 4)
+        self.assertTrue(eng.are_allied("p1", "p2"))
+        self.assertFalse(eng.are_allied("p1", "ai_1"))
+
+        p1_cap = eng.get_faction_cities("p1")[0]
+        fruit_tiles = [
+            (nx, ny)
+            for nx, ny in eng._neighbors(p1_cap.x, p1_cap.y, 1)
+            if eng.grid[ny][nx].resource == "fruit"
+            and eng.grid[ny][nx].territory_owner == "p1"
+        ]
+        self.assertGreaterEqual(len(fruit_tiles), 2)
+        eng.factions["p1"].stars = 10
+        ok1, _ = eng.harvest_tile("p1", fruit_tiles[0][0], fruit_tiles[0][1], "harvest_fruit")
+        ok2, _ = eng.harvest_tile("p1", fruit_tiles[1][0], fruit_tiles[1][1], "harvest_fruit")
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(p1_cap.level, 2)
+
+        before_stars = eng.factions["p1"].stars
+        cycled = eng.tick(INCOME_INTERVAL + 0.1)
+        self.assertTrue(cycled)
+        self.assertGreater(eng.factions["p1"].stars, before_stars)
+
+    def test_ai_autonomous_decisions(self) -> None:
+        eng = GameEngine(
+            players_config=[{"faction_id": "p1", "name": "Solo", "tribe_id": "obsidian"}],
+            map_size_key="small",
+            map_shape="lanes",
+            mode="ffa",
+            ai_count=2,
+            ai_difficulty="hard",
+        )
+        ai = AIController(eng)
+        for fid in ai.next_think_at:
+            ai.next_think_at[fid] = time.monotonic() - 1.0
+        acted = ai.step()
+        self.assertTrue(acted)
+
+    def test_strict_mark_ready_and_pvp_validation(self) -> None:
+        async def run_pvp() -> None:
+            srv = LANGameServer()
+            srv.settings["mode"] = "pvp"
+            srv.settings["ai_count"] = 0
+            ws1 = FakeWebSocket()
+            s1 = await srv.register_or_reconnect(ws1, "tok_p1", "Duelist1")
+            ok_solo, _ = await srv.start_match(s1)
+            self.assertFalse(ok_solo)
+
+            # Second LAN player connects (ready=False by default) -> MUST BLOCK start_match!
+            ws2 = FakeWebSocket()
+            s2 = await srv.register_or_reconnect(ws2, "tok_p2", "Duelist2")
+            self.assertFalse(s2.ready)
+            ok_unready, err_msg = await srv.start_match(s1)
+            self.assertFalse(ok_unready)
+            self.assertIn("Mark Ready", err_msg)
+
+            # Now Player 2 clicks Mark Ready -> match starts cleanly!
+            s2.ready = True
+            ok_duel, _ = await srv.start_match(s1)
+            self.assertTrue(ok_duel)
+            self.assertIsNotNone(srv.engine)
+            self.assertEqual(len(srv.engine.factions), 2)
+
+        asyncio.run(run_pvp())
+
+    def test_leave_to_lobby_create_second_game_and_continue(self) -> None:
+        async def run_continue() -> None:
+            srv = LANGameServer()
+            ws = FakeWebSocket()
+            s1 = await srv.register_or_reconnect(ws, "tok_cmdr", "Justin")
+            s1.tribe_id = "solaris"
+
+            ok1, _ = await srv.start_match(s1)
+            self.assertTrue(ok1)
+            match1_id = s1.current_game_id
+            self.assertIsNotNone(match1_id)
+
+            ok_leave, _ = await srv.leave_to_lobby(s1)
+            self.assertTrue(ok_leave)
+            lobby_snap = srv.get_lobby_payload_for(s1)
+            self.assertFalse(lobby_snap["in_game"])
+            self.assertEqual(len(lobby_snap["saved_games"]), 1)
+            self.assertTrue(lobby_snap["saved_games"][0]["paused"])
+
+            s1.tribe_id = "obsidian"
+            ok2, _ = await srv.start_match(s1)
+            self.assertTrue(ok2)
+            match2_id = s1.current_game_id
+            self.assertNotEqual(match1_id, match2_id)
+            self.assertEqual(len(srv.games), 2)
+
+            await srv.leave_to_lobby(s1)
+            ok_cont, _ = await srv.continue_game(s1, match1_id)
+            self.assertTrue(ok_cont)
+            self.assertEqual(s1.current_game_id, match1_id)
+            self.assertEqual(ws.sent[-1]["me"]["tribe_id"], "solaris")
+
+        asyncio.run(run_continue())
+
+    def test_asgi_http_and_websocket_handshake(self) -> None:
+        async def run_asgi() -> None:
+            responses: List[Dict[str, Any]] = []
+
+            async def receive_http() -> Dict[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send_http(message: Dict[str, Any]) -> None:
+                responses.append(message)
+
+            scope_http = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/api/info",
+                "raw_path": b"/api/info",
+                "query_string": b"",
+                "headers": [],
+                "client": ("192.168.1.25", 54321),
+                "server": ("192.168.1.10", 8000),
+            }
+            await app(scope_http, receive_http, send_http)
+            self.assertEqual(responses[0]["status"], 200)
+
+            in_q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
+            out_q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
+            await in_q.put({"type": "websocket.connect"})
+
+            scope_ws = {
+                "type": "websocket",
+                "asgi": {"version": "3.0"},
+                "scheme": "ws",
+                "path": "/ws",
+                "raw_path": b"/ws",
+                "query_string": b"name=LANHero",
+                "headers": [],
+                "client": ("192.168.1.50", 55000),
+                "server": ("192.168.1.10", 8000),
+            }
+
+            ws_task = asyncio.create_task(app(scope_ws, in_q.get, out_q.put))
+            accept_msg = await asyncio.wait_for(out_q.get(), timeout=2.0)
+            self.assertEqual(accept_msg["type"], "websocket.accept")
+
+            welcome_raw = await asyncio.wait_for(out_q.get(), timeout=2.0)
+            self.assertIn('"type":"welcome"', welcome_raw["text"].replace(" ", ""))
+
+            await in_q.put({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(ws_task, timeout=2.0)
+
+        asyncio.run(run_asgi())
+
+    def test_roads_capital_link_combat_buffs_and_disband(self) -> None:
+        eng = GameEngine(
+            players_config=[
+                {"faction_id": "p1", "name": "Builder", "tribe_id": "solaris"},
+                {"faction_id": "p2", "name": "Rival", "tribe_id": "obsidian"},
+            ],
+            map_size_key="small",
+            map_shape="continents",
+            mode="pvp",
+            ai_count=0,
+        )
+        fac = eng.factions["p1"]
+        fac.stars = 100
+
+        # 1. ATK & DEF passive tech buffs (battlecraft +0.6 ATK, fortification +0.6 DEF)
+        u1 = next(u for u in eng.units.values() if u.owner == "p1")
+        base_atk = eng.get_unit_atk(u1)
+        base_def = eng.get_unit_def(u1)
+        fac.techs.update(["farming", "fortification", "climbing", "smithery", "battlecraft"])
+        self.assertAlmostEqual(eng.get_unit_atk(u1), base_atk + 0.6, places=2)
+        self.assertAlmostEqual(eng.get_unit_def(u1), base_def + 0.6, places=2)
+
+        # 2. Imperial Roads: pave road connecting a second owned City to Capital (1, 1)
+        cap = eng.get_faction_cities("p1")[0]
+        self.assertEqual((cap.x, cap.y), (1, 1))
+        # Claim or create a city at (4, 1) and clear land between (2,1) and (3,1)
+        for rx in (2, 3, 4):
+            eng.grid[1][rx].terrain = "field"
+            eng.grid[1][rx].road = False
+            eng.grid[1][rx].territory_owner = "p1"
+        second_city = next(c for c in eng.cities.values() if c.owner is None)
+        eng.grid[second_city.y][second_city.x].city_id = None
+        second_city.x, second_city.y = 4, 1
+        second_city.owner = "p1"
+        eng.grid[1][4].city_id = second_city.id
+        eng.reveal_around("p1", 3, 1, radius=3)
+
+        fac.techs.update(["riding", "roads"])
+        income_before = eng.get_stars_per_cycle("p1")
+        pop_before = second_city.pop
+        ok_r1, _ = eng.build_road("p1", 2, 1)
+        ok_r2, _ = eng.build_road("p1", 3, 1)
+        self.assertTrue(ok_r1 and ok_r2)
+        self.assertTrue(second_city.connected_to_capital)
+        self.assertGreater(second_city.pop + (second_city.level - 1) * 2, pop_before)
+        self.assertGreater(eng.get_stars_per_cycle("p1"), income_before)
+
+        # 3. Spirit Recycling: disband unit -> convert to Stars!
+        fac.techs.add("free_spirit")
+        stars_before = fac.stars
+        ok_disband, _ = eng.disband_unit("p1", u1.id)
+        self.assertTrue(ok_disband)
+        self.assertNotIn(u1.id, eng.units)
+        self.assertGreater(fac.stars, stars_before)
+
+    def test_equal_neutral_villages_per_arm_on_cross_and_corners(self) -> None:
+        players = [
+            {"faction_id": "p1", "name": "North", "tribe_id": "solaris"},
+            {"faction_id": "p2", "name": "South", "tribe_id": "frostheim"},
+            {"faction_id": "p3", "name": "West", "tribe_id": "dunewind"},
+            {"faction_id": "p4", "name": "East", "tribe_id": "crimsonvale"},
+        ]
+        for shape in ("cross", "continents", "lanes"):
+            for _ in range(3):
+                eng = GameEngine(
+                    players_config=players,
+                    map_size_key="medium",
+                    map_shape=shape,
+                    mode="pvp",
+                    ai_count=0,
+                )
+                mid = eng.size // 2
+                caps = [c for c in eng.cities.values() if c.is_capital]
+                neutrals = [
+                    c
+                    for c in eng.cities.values()
+                    if c.owner is None and not (c.x == mid and c.y == mid)
+                ]
+                counts_per_cap = {c.id: 0 for c in caps}
+                for v in neutrals:
+                    nearest_cap = min(
+                        caps, key=lambda c: (v.x - c.x) ** 2 + (v.y - c.y) ** 2
+                    )
+                    counts_per_cap[nearest_cap.id] += 1
+
+                vals = list(counts_per_cap.values())
+                # Every player arm/corner MUST have at least 2 neutral villages and identical count!
+                self.assertGreaterEqual(min(vals), 2, f"Too few villages in {shape}: {vals}")
+                self.assertEqual(
+                    len(set(vals)),
+                    1,
+                    f"Unequal neutral villages across players in {shape}: {vals}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

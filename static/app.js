@@ -1,0 +1,2307 @@
+/**
+ * PolyRealms LAN — Main Client Application (ES Module)
+ * Features:
+ *  - 6 Original Realms & 24 Bespoke Heroes (4 unique Hero classes per Realm)
+ *  - Separate Top Score Section, Dedicated Bottom Dock + Inspector, Lower-Right Chat/Logs Drawer
+ *  - Continue Mode Saved Battles UX, Strict Mark Ready Lock & Strategic Map Topologies
+ */
+
+import { IsoRenderer } from "./renderer/IsoRenderer.js";
+
+const STORAGE_TOKEN_KEY = "polyrealms_lan_token";
+const STORAGE_NAME_KEY = "polyrealms_lan_name";
+
+const state = {
+  ws: null,
+  connected: false,
+  token:
+    sessionStorage.getItem(STORAGE_TOKEN_KEY) ||
+    localStorage.getItem(STORAGE_TOKEN_KEY) ||
+    "",
+  myFactionId: null,
+  myName: localStorage.getItem(STORAGE_NAME_KEY) || "",
+  myTribe: "solaris",
+  isHost: false,
+  isReady: false,
+  spectator: false,
+  lanUrl: window.location.origin,
+  catalog: null,
+  lobby: null,
+  game: null,
+  selection: null,
+  centeredOnce: false,
+  victoryDismissed: false,
+  drawerOpen: false,
+  activeDrawerTab: "chat", // "chat" | "logs"
+  scoreExpanded: window.innerWidth > 860,
+  lobbyTab: "new", // "new" | "saved"
+  preferredSanctum: null, // [x, y] of selected Hero Sanctum establishment
+  selectedSkillId: null,
+  unreadChat: 0,
+};
+
+const canvas = document.getElementById("gameCanvas");
+const renderer = new IsoRenderer(canvas);
+
+// Top-Left HUD & Top-Right Score Section
+const elTopHud = document.getElementById("topHud");
+const elMyColorDot = document.getElementById("myColorDot");
+const elMyTribeLabel = document.getElementById("myTribeLabel");
+const elHudStars = document.getElementById("hudStars");
+const elHudIncome = document.getElementById("hudIncome");
+const elIncomeBarFill = document.getElementById("incomeBarFill");
+const elHudModeChip = document.getElementById("hudModeChip");
+const elBtnReturnLobbyTop = document.getElementById("btnReturnLobbyTop");
+
+const elScoreSection = document.getElementById("scoreSection");
+const elBtnToggleScoreExpand = document.getElementById("btnToggleScoreExpand");
+const elHudMyRank = document.getElementById("hudMyRank");
+const elHudScore = document.getElementById("hudScore");
+const elCycleCounter = document.getElementById("cycleCounter");
+const elScoreCaret = document.getElementById("scoreCaret");
+const elLeaderboardList = document.getElementById("leaderboardList");
+const elHudLanUrl = document.getElementById("hudLanUrl");
+
+// Bottom Screen Section (Inspector + Command Dock)
+const elBottomDock = document.getElementById("bottomDock");
+const elBottomInspector = document.getElementById("bottomInspector");
+const elInspectorContent = document.getElementById("inspectorContent");
+const elHeroCountBadge = document.getElementById("heroCountBadge");
+
+// Lower-Right Chat / Battle Logs Drawer
+const elRightSidebar = document.getElementById("rightSidebar");
+const elMobileDrawerScrim = document.getElementById("mobileDrawerScrim");
+const elBtnMobileDrawer = document.getElementById("btnMobileDrawer");
+const elFeedBtnLabel = document.getElementById("feedBtnLabel");
+const elMobileUnreadBadge = document.getElementById("mobileUnreadBadge");
+const elTabBtnChat = document.getElementById("tabBtnChat");
+const elTabBtnLogs = document.getElementById("tabBtnLogs");
+const elChatTabPane = document.getElementById("chatTabPane");
+const elLogsTabPane = document.getElementById("logsTabPane");
+const elChatMessages = document.getElementById("chatMessages");
+const elChatHeaderTitle = document.getElementById("chatHeaderTitle");
+const elChatForm = document.getElementById("chatForm");
+const elChatInput = document.getElementById("chatInput");
+const elConnStatus = document.getElementById("connStatus");
+const elBattleLogMessages = document.getElementById("battleLogMessages");
+const elBattleLogCount = document.getElementById("battleLogCount");
+let battleEventCount = 0;
+
+// Lobby & Continue Mode Elements
+const elLobbyOverlay = document.getElementById("lobbyOverlay");
+const elLobbyLanUrl = document.getElementById("lobbyLanUrl");
+const elBtnViewNewBattle = document.getElementById("btnViewNewBattle");
+const elBtnViewSavedMatches = document.getElementById("btnViewSavedMatches");
+const elSavedGamesCount = document.getElementById("savedGamesCount");
+const elQuickContinueBanner = document.getElementById("quickContinueBanner");
+const elQcTitle = document.getElementById("qcTitle");
+const elQcSub = document.getElementById("qcSub");
+const elBtnQuickResumeLatest = document.getElementById("btnQuickResumeLatest");
+const elBtnQuickViewAll = document.getElementById("btnQuickViewAll");
+const elSavedGamesSection = document.getElementById("savedGamesSection");
+const elBtnBackToNewSetup = document.getElementById("btnBackToNewSetup");
+const elSavedGamesList = document.getElementById("savedGamesList");
+const elNewBattleSetupWrap = document.getElementById("newBattleSetupWrap");
+
+const elPlayerNameInput = document.getElementById("playerNameInput");
+const elTribeSelectorGrid = document.getElementById("tribeSelectorGrid");
+const elBtnToggleReady = document.getElementById("btnToggleReady");
+const elLobbyPlayersList = document.getElementById("lobbyPlayersList");
+const elReadyGateBanner = document.getElementById("readyGateBanner");
+const elPlayerCountBadge = document.getElementById("playerCountBadge");
+const elRosterHeading = document.getElementById("rosterHeading");
+const elPvpNoticeBox = document.getElementById("pvpNoticeBox");
+const elAiCountSettingWrap = document.getElementById("aiCountSettingWrap");
+const elAiDiffSettingWrap = document.getElementById("aiDiffSettingWrap");
+const elOptZeroAi = document.getElementById("optZeroAi");
+const elBtnStartMatch = document.getElementById("btnStartMatch");
+const elHostControlHint = document.getElementById("hostControlHint");
+const elModeTabs = [...document.querySelectorAll("#lobbyModeTabs .mode-tab")];
+
+const elSelMode = document.getElementById("selMode");
+const elSelMapShape = document.getElementById("selMapShape");
+const elSelMapSize = document.getElementById("selMapSize");
+const elSelWin = document.getElementById("selWin");
+const elSelAiCount = document.getElementById("selAiCount");
+const elSelAiDiff = document.getElementById("selAiDiff");
+
+// Modals
+const elHeroModal = document.getElementById("heroModal");
+const elHeroModalTitle = document.getElementById("heroModalTitle");
+const elHeroModalStars = document.getElementById("heroModalStars");
+const elHeroSanctumNotice = document.getElementById("heroSanctumNotice");
+const elHeroCardsGrid = document.getElementById("heroCardsGrid");
+
+const elTechModal = document.getElementById("techModal");
+const elTechModalStars = document.getElementById("techModalStars");
+const elTechUnlockedCount = document.getElementById("techUnlockedCount");
+const elSkillTreeViewport = document.getElementById("skillTreeViewport");
+const elSkillTreeSvg = document.getElementById("skillTreeSvg");
+const elSkillTreeNodesLayer = document.getElementById("skillTreeNodesLayer");
+const elSkillDetailBar = document.getElementById("skillDetailBar");
+
+const elVictoryModal = document.getElementById("victoryModal");
+const elVictoryTitle = document.getElementById("victoryTitle");
+const elVictoryReason = document.getElementById("victoryReason");
+const elVictoryScoreboard = document.getElementById("victoryScoreboard");
+const elBtnVictoryLobby = document.getElementById("btnVictoryLobby");
+
+// ---------------- Score Section Expand / Collapse ----------------
+function syncScoreExpandedUI() {
+  elScoreSection.classList.toggle("collapsed", !state.scoreExpanded);
+  elScoreCaret.textContent = state.scoreExpanded ? "▴" : "▾";
+}
+syncScoreExpandedUI();
+
+elBtnToggleScoreExpand.onclick = () => {
+  state.scoreExpanded = !state.scoreExpanded;
+  syncScoreExpandedUI();
+};
+
+// ---------------- Lower-Right Chat / Battle Logs Drawer ----------------
+function isMobileViewport() {
+  return window.innerWidth <= 860;
+}
+
+function setDrawerTab(tab) {
+  state.activeDrawerTab = tab;
+  const isChat = tab === "chat";
+  elTabBtnChat.classList.toggle("active", isChat);
+  elTabBtnLogs.classList.toggle("active", !isChat);
+  elChatTabPane.classList.toggle("hidden", !isChat);
+  elLogsTabPane.classList.toggle("hidden", isChat);
+  if (isChat && state.drawerOpen) {
+    state.unreadChat = 0;
+    updateUnreadBadge();
+  }
+}
+
+function setDrawerOpen(open) {
+  state.drawerOpen = open;
+  elRightSidebar.classList.toggle("hidden-drawer", !open);
+  elMobileDrawerScrim.classList.toggle("hidden", !open || !isMobileViewport());
+  elFeedBtnLabel.textContent = open
+    ? "Hide"
+    : state.game
+    ? "Chat / Logs"
+    : "Lobby Chat";
+
+  if (open && state.activeDrawerTab === "chat") {
+    state.unreadChat = 0;
+    updateUnreadBadge();
+  }
+}
+
+function updateUnreadBadge() {
+  if (state.unreadChat > 0 && (!state.drawerOpen || state.activeDrawerTab !== "chat")) {
+    elMobileUnreadBadge.textContent =
+      state.unreadChat > 9 ? "9+" : String(state.unreadChat);
+    elMobileUnreadBadge.classList.remove("hidden");
+  } else {
+    elMobileUnreadBadge.classList.add("hidden");
+  }
+}
+
+elBtnMobileDrawer.onclick = () => setDrawerOpen(!state.drawerOpen);
+document.getElementById("btnCloseDrawer").onclick = () => setDrawerOpen(false);
+elMobileDrawerScrim.onclick = () => setDrawerOpen(false);
+elTabBtnChat.onclick = () => setDrawerTab("chat");
+elTabBtnLogs.onclick = () => setDrawerTab("logs");
+
+window.addEventListener("resize", () => {
+  if (!isMobileViewport()) {
+    elMobileDrawerScrim.classList.add("hidden");
+  }
+  updateUnreadBadge();
+});
+
+// Start drawer closed so Lobby & Game Canvas are 100% unobstructed; Lower-Right button opens anytime
+setDrawerOpen(false);
+
+// ---------------- Lobby View Switcher (New Battle vs Saved Matches) ----------------
+function setLobbyTab(tab) {
+  state.lobbyTab = tab;
+  const isSaved = tab === "saved";
+  elBtnViewNewBattle.classList.toggle("active", !isSaved);
+  elBtnViewSavedMatches.classList.toggle("active", isSaved);
+  elNewBattleSetupWrap.classList.toggle("hidden", isSaved);
+  elSavedGamesSection.classList.toggle("hidden", !isSaved);
+  if (state.lobby) {
+    renderQuickContinueBanner(state.lobby.saved_games || []);
+  }
+}
+
+elBtnViewNewBattle.onclick = () => setLobbyTab("new");
+elBtnViewSavedMatches.onclick = () => setLobbyTab("saved");
+elBtnBackToNewSetup.onclick = () => setLobbyTab("new");
+elBtnQuickViewAll.onclick = () => setLobbyTab("saved");
+
+// ---------------- Toast Helper ----------------
+function showToast(text, level = "info") {
+  const container = document.getElementById("toastContainer");
+  const div = document.createElement("div");
+  div.className = `toast ${level}`;
+  div.textContent = text;
+  container.appendChild(div);
+  setTimeout(() => div.remove(), 3500);
+}
+
+// ---------------- WebSocket Connection ----------------
+function connectWS() {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams();
+  if (state.token) params.set("token", state.token);
+  if (state.myName) params.set("name", state.myName);
+
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws?${params.toString()}`);
+  state.ws = ws;
+
+  ws.onopen = () => {
+    state.connected = true;
+    elConnStatus.textContent = "Online";
+    elConnStatus.className = "conn-pill online";
+  };
+
+  ws.onclose = () => {
+    state.connected = false;
+    elConnStatus.textContent = "Reconnecting...";
+    elConnStatus.className = "conn-pill offline";
+    setTimeout(connectWS, 1800);
+  };
+
+  ws.onmessage = (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    handleServerMessage(msg);
+  };
+}
+
+function sendWS(payload) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify(payload));
+  }
+}
+
+function getUnitSpecClient(unit) {
+  if (!state.catalog) return null;
+  if (unit.hero_id && state.catalog.heroes && state.catalog.heroes[unit.hero_id]) {
+    return state.catalog.heroes[unit.hero_id];
+  }
+  return state.catalog.units[unit.type] || null;
+}
+
+function handleServerMessage(msg) {
+  if (msg.type === "welcome") {
+    state.token = msg.token;
+    sessionStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+    localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+    state.myFactionId = msg.faction_id;
+    state.myName = msg.name;
+    state.myTribe = msg.tribe_id || "solaris";
+    state.isHost = msg.is_host;
+    state.spectator = msg.spectator;
+    state.lanUrl = msg.lan_url;
+    state.catalog = msg.catalog;
+    renderer.setCatalog(msg.catalog);
+
+    elPlayerNameInput.value = state.myName;
+    elHudLanUrl.textContent = state.lanUrl;
+    elLobbyLanUrl.textContent = state.lanUrl;
+
+    renderTribePicker();
+    resetPlayerChat(msg.chat_history || [], msg.chat_scope || "Lobby Chat");
+    resetBattleLogs(msg.battle_logs || []);
+  } else if (msg.type === "lobby_state") {
+    state.lobby = msg;
+    state.lanUrl = msg.lan_url || state.lanUrl;
+    elHudLanUrl.textContent = state.lanUrl;
+    elLobbyLanUrl.textContent = state.lanUrl;
+
+    const meEntry = msg.players.find((p) => p.faction_id === state.myFactionId);
+    if (meEntry) {
+      state.isHost = meEntry.is_host;
+      state.isReady = meEntry.ready;
+      state.myTribe = meEntry.tribe_id;
+      state.spectator = meEntry.spectator;
+    }
+
+    if (!msg.in_game) {
+      state.game = null;
+      state.selection = null;
+      state.centeredOnce = false;
+      state.victoryDismissed = false;
+      elLobbyOverlay.classList.remove("hidden");
+      elTopHud.classList.add("hidden");
+      elScoreSection.classList.add("hidden");
+      elBottomDock.classList.add("hidden");
+      elTabBtnLogs.classList.add("hidden");
+      if (state.activeDrawerTab === "logs") {
+        setDrawerTab("chat");
+      }
+      elVictoryModal.classList.add("hidden");
+      elTechModal.classList.add("hidden");
+      elHeroModal.classList.add("hidden");
+      setDrawerOpen(state.drawerOpen);
+      renderLobbyState();
+    } else {
+      elLobbyOverlay.classList.add("hidden");
+    }
+  } else if (msg.type === "game_state") {
+    const prevStars = state.game && state.game.me ? state.game.me.stars : null;
+    const prevGameId = state.game ? state.game.game_id : null;
+    if (msg.game_id && msg.game_id !== prevGameId) {
+      state.centeredOnce = false;
+      state.selection = null;
+      state.victoryDismissed = false;
+    }
+    state.game = msg;
+    elLobbyOverlay.classList.add("hidden");
+    elTopHud.classList.remove("hidden");
+    elScoreSection.classList.remove("hidden");
+    elBottomDock.classList.remove("hidden");
+    elTabBtnLogs.classList.remove("hidden");
+    setDrawerOpen(state.drawerOpen);
+
+    if (msg.fx && msg.fx.length) {
+      renderer.ingestFX(msg.fx);
+    }
+
+    if (!state.centeredOnce) {
+      centerOnCapital();
+      state.centeredOnce = true;
+    }
+
+    updateTopHudAndDock();
+    renderLeaderboard();
+    refreshSelectionValidity();
+    renderBottomInspector();
+
+    if (!elTechModal.classList.contains("hidden") && prevStars !== (msg.me && msg.me.stars)) {
+      renderTechModal();
+    }
+    if (!elHeroModal.classList.contains("hidden")) {
+      renderHeroModal();
+    }
+
+    if (msg.status === "ended" && msg.winner && !state.victoryDismissed) {
+      renderVictoryModal(msg.winner, msg.leaderboard);
+    }
+  } else if (msg.type === "chat_message") {
+    appendChatMessage(msg.message, true);
+  } else if (msg.type === "chat_reset") {
+    resetPlayerChat(msg.messages || [], msg.scope || "Lobby Chat");
+  } else if (msg.type === "battle_log") {
+    appendBattleLog(msg.entry);
+  } else if (msg.type === "battle_logs_reset") {
+    resetBattleLogs(msg.logs || []);
+  } else if (msg.type === "toast") {
+    showToast(msg.text, msg.level || "info");
+  }
+}
+
+// ---------------- Lobby Rendering, Continue Mode & Strict Ready ----------------
+function starterUnitKeyForTribe(tribeId) {
+  if (tribeId === "dunewind") return "rider";
+  if (tribeId === "obsidian") return "swordsman";
+  return "warrior";
+}
+
+function renderTribePicker() {
+  if (!state.catalog) return;
+  elTribeSelectorGrid.innerHTML = "";
+  Object.values(state.catalog.tribes).forEach((tribe) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tribe-option ${state.myTribe === tribe.id ? "selected" : ""}`;
+    const starterUnit = starterUnitKeyForTribe(tribe.id);
+    btn.innerHTML = `
+      <div class="tribe-art-showcase">
+        <img class="tribe-thumb" src="/static/assets/tribes/${tribe.id}/city.png" alt="${escapeHtml(tribe.name)}" />
+        <img class="tribe-unit-mini" src="/static/assets/tribes/${tribe.id}/units/${starterUnit}.png" alt="" />
+      </div>
+      <div>
+        <div class="tribe-opt-head">
+          <span class="dot" style="background:${tribe.color};color:${tribe.color}"></span>
+          <span>${escapeHtml(tribe.name)}</span>
+        </div>
+        <div class="tribe-opt-sub">${escapeHtml(tribe.title || "")}</div>
+        <div class="tribe-opt-desc">${escapeHtml(tribe.desc)}</div>
+      </div>
+    `;
+    btn.onclick = () => {
+      state.myTribe = tribe.id;
+      sendWS({
+        type: "update_profile",
+        name: elPlayerNameInput.value.trim(),
+        tribe_id: tribe.id,
+      });
+      renderTribePicker();
+    };
+    elTribeSelectorGrid.appendChild(btn);
+  });
+}
+
+function renderQuickContinueBanner(savedGames) {
+  const myActive = (savedGames || []).filter((g) => g.status !== "ended" && g.is_participant);
+  const targetList = myActive.length ? myActive : savedGames || [];
+  if (!targetList.length || state.lobbyTab === "saved") {
+    elQuickContinueBanner.classList.add("hidden");
+    return;
+  }
+
+  const latest = targetList[0];
+  elQuickContinueBanner.classList.remove("hidden");
+  elQcTitle.textContent = latest.is_participant
+    ? `Match #${latest.number} (${latest.mode_label}) is saved in Continue Mode!`
+    : `${savedGames.length} active LAN match${savedGames.length === 1 ? "" : "es"} available to Spectate!`;
+  elQcSub.textContent = `${latest.my_tribe ? `${latest.my_tribe} • ` : ""}Cycle ${latest.cycle} • ${
+    latest.map_shape_name || latest.map_shape
+  } (${latest.paused ? "Paused — ready to resume" : `${latest.active_players} playing now`})`;
+  elBtnQuickResumeLatest.textContent = latest.is_participant
+    ? `▶ Resume Match #${latest.number}`
+    : `👁 Spectate Match #${latest.number}`;
+  elBtnQuickResumeLatest.onclick = () =>
+    sendWS({ type: "continue_game", game_id: latest.id });
+}
+
+function renderSavedGames(savedGames) {
+  const list = savedGames || [];
+  elSavedGamesCount.textContent = String(list.length);
+  renderQuickContinueBanner(list);
+
+  elSavedGamesList.innerHTML = "";
+  if (!list.length) {
+    elSavedGamesList.innerHTML = `
+      <div class="saved-empty-box">
+        <strong style="font-size:1rem;color:#e2e8f0">No Saved Battles Yet</strong>
+        <p style="margin-top:6px;font-size:0.86rem">Start a battle and click <strong>⏸️ Save &amp; Lobby</strong> anytime in-game to keep it on standby here while creating or joining another match!</p>
+      </div>
+    `;
+    return;
+  }
+
+  list.forEach((g) => {
+    const card = document.createElement("div");
+    card.className = "saved-game-card";
+
+    let statusClass = "paused";
+    let statusLabel = "⏸️ Paused • Ready to Resume";
+    if (g.status === "ended") {
+      statusClass = "ended";
+      statusLabel = "🏆 Finished";
+    } else if (!g.paused) {
+      statusClass = "live";
+      statusLabel = `🟢 ${g.active_players} Playing Live`;
+    }
+
+    const artTribe = g.my_tribe_id || "solaris";
+    const mySummary = g.is_participant
+      ? `<strong style="color:${g.my_color || "#93c5fd"}">${escapeHtml(
+          g.my_tribe || ""
+        )} • ${(g.my_score || 0).toLocaleString()} PTS</strong>`
+      : `<span style="color:#94a3b8">Spectator View</span>`;
+
+    const aiInfo = g.mode === "pvp" ? "Pure PvP" : `${g.ai_count} AI`;
+    const continueLabel = g.is_participant
+      ? `▶ Resume Match #${g.number}`
+      : `👁 Spectate Match #${g.number}`;
+    const playersLine = (g.human_names || []).length
+      ? `Commanders: ${g.human_names.map(escapeHtml).join(", ")}`
+      : "";
+
+    card.innerHTML = `
+      <div class="saved-card-top">
+        <img class="saved-realm-art" src="/static/assets/tribes/${escapeHtml(artTribe)}/city.png" alt="" />
+        <div class="saved-game-info">
+          <div class="saved-game-title">
+            <span>Match #${g.number} • ${escapeHtml(g.mode_label)}</span>
+            <span class="saved-status-pill ${statusClass}">${statusLabel}</span>
+          </div>
+          <div class="saved-game-meta">
+            ${mySummary} • Cycle ${g.cycle}<br/>
+            🗺️ ${escapeHtml(g.map_shape_name || g.map_shape || "Continents")} (${escapeHtml(g.map_size.toUpperCase())}, ${aiInfo})
+            ${playersLine ? `<br/>👥 ${playersLine}` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="saved-game-actions">
+        <button type="button" class="continue-btn" data-continue="${escapeHtml(g.id)}">${continueLabel}</button>
+        ${
+          g.can_delete
+            ? `<button type="button" class="delete-match-btn" title="End & Remove Saved Match" data-delete="${escapeHtml(g.id)}">✕</button>`
+            : ""
+        }
+      </div>
+    `;
+
+    card.querySelector("[data-continue]").onclick = () =>
+      sendWS({ type: "continue_game", game_id: g.id });
+    const delBtn = card.querySelector("[data-delete]");
+    if (delBtn) {
+      delBtn.onclick = () => sendWS({ type: "delete_game", game_id: g.id });
+    }
+
+    elSavedGamesList.appendChild(card);
+  });
+}
+
+function renderLobbyState() {
+  if (!state.lobby) return;
+  renderTribePicker();
+  renderSavedGames(state.lobby.saved_games || []);
+
+  const s = state.lobby.settings;
+  const isPvp = s.mode === "pvp";
+  const allPlayers = state.lobby.players;
+  const lobbyOnlyPlayers = allPlayers.filter((p) => !p.in_match_number);
+  const lobbyPlayerCount = lobbyOnlyPlayers.length;
+  const unreadyGuests = lobbyOnlyPlayers.filter((p) => !p.is_host && !p.ready);
+
+  elBtnToggleReady.textContent = state.isReady
+    ? "✓ READY FOR BATTLE (Tap to Unready)"
+    : "⚡ CLICK TO MARK READY FOR BATTLE";
+  elBtnToggleReady.classList.toggle("is-ready", state.isReady);
+
+  elPlayerCountBadge.textContent = `${lobbyPlayerCount} in Lobby (${allPlayers.length} Online)`;
+  elRosterHeading.textContent = isPvp
+    ? "2. PvP Challengers & Map Topology"
+    : "2. LAN Roster & Map Topology";
+
+  elSelMode.value = s.mode;
+  elModeTabs.forEach((tab) => {
+    const active = tab.dataset.mode === s.mode;
+    tab.classList.toggle("active", active);
+    tab.disabled = !state.isHost;
+  });
+
+  // Render Connected Players with explicit Ready / Not Ready status pills
+  elLobbyPlayersList.innerHTML = "";
+  allPlayers.forEach((p) => {
+    const row = document.createElement("div");
+    row.className = "lobby-player-row";
+    let statusRight = "";
+    if (p.in_match_number) {
+      statusRight = `<span class="ready-pill ok" style="color:#38bdf8">🎮 MATCH #${p.in_match_number}</span>`;
+    } else if (p.ready) {
+      statusRight = `<span class="ready-pill ok">✓ READY</span>`;
+    } else if (p.is_host && lobbyPlayerCount === 1) {
+      statusRight = `<span class="ready-pill ok">👑 SOLO READY</span>`;
+    } else {
+      statusRight = `<span class="ready-pill wait">⏳ NOT READY</span>`;
+    }
+
+    row.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;font-weight:800;min-width:0">
+        <span class="dot" style="background:${p.color};color:${p.color}"></span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.name)}</span>
+        ${p.is_host ? '<span class="ai-tag" style="background:#eab30833;border-color:#eab308;color:#fde047">👑 HOST</span>' : ""}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem;flex-shrink:0">
+        <span style="color:#cbd5e1;font-weight:700">${escapeHtml(p.tribe_name)}</span>
+        ${statusRight}
+      </div>
+    `;
+    elLobbyPlayersList.appendChild(row);
+  });
+
+  if (isPvp && lobbyPlayerCount < 2) {
+    const emptySlot = document.createElement("div");
+    emptySlot.className = "lobby-player-row empty-slot";
+    emptySlot.textContent = `⏳ Waiting for Challenger #2 — Share ${state.lanUrl} on Wi-Fi`;
+    elLobbyPlayersList.appendChild(emptySlot);
+  }
+
+  // Strict Ready Gate Banner
+  if (lobbyPlayerCount >= 2 && unreadyGuests.length > 0) {
+    const names = unreadyGuests.map((u) => u.name).join(", ");
+    elReadyGateBanner.classList.remove("hidden");
+    elReadyGateBanner.textContent = `⚠️ Waiting for ${names} to click "Mark Ready" before battle can start!`;
+  } else {
+    elReadyGateBanner.classList.add("hidden");
+  }
+
+  elPvpNoticeBox.classList.toggle("hidden", !isPvp);
+  elAiCountSettingWrap.classList.toggle("hidden", isPvp);
+  elAiDiffSettingWrap.classList.toggle("hidden", isPvp || Number(s.ai_count) === 0);
+
+  if (elOptZeroAi) {
+    elOptZeroAi.disabled = s.mode === "coop";
+  }
+
+  elSelMapShape.value = s.map_shape || "continents";
+  elSelWin.value = s.win_condition;
+  elSelMapSize.value = s.map_size;
+  elSelAiCount.value = String(s.ai_count);
+  elSelAiDiff.value = s.ai_difficulty;
+
+  const disableSettings = !state.isHost;
+  [elSelMapShape, elSelWin, elSelMapSize, elSelAiCount, elSelAiDiff].forEach((el) => {
+    el.disabled = disableSettings;
+  });
+
+  elHostControlHint.textContent = state.isHost
+    ? "👑 You Control Lobby Rules"
+    : "Host Configures Rules";
+
+  const pvpNeedsMorePlayers = (isPvp || Number(s.ai_count) === 0) && lobbyPlayerCount < 2;
+  const blockedByUnready = lobbyPlayerCount >= 2 && unreadyGuests.length > 0;
+
+  elBtnStartMatch.disabled = !state.isHost || pvpNeedsMorePlayers || blockedByUnready;
+  if (!state.isHost) {
+    elBtnStartMatch.textContent = state.isReady
+      ? "✓ Ready! Waiting for Host to Launch..."
+      : "⚡ Click 'Mark Ready' on the Left First!";
+  } else if (pvpNeedsMorePlayers) {
+    elBtnStartMatch.textContent = "⏳ Waiting for 2nd Player in Lobby...";
+  } else if (blockedByUnready) {
+    elBtnStartMatch.textContent = `⏳ Waiting for ${unreadyGuests[0].name} to Mark Ready...`;
+  } else if (isPvp) {
+    elBtnStartMatch.textContent = `⚔️ Launch ${lobbyPlayerCount}-Player PvP Battle`;
+  } else {
+    elBtnStartMatch.textContent = "⚔️ Create & Launch LAN Battle";
+  }
+}
+
+function pushLobbySettings(overrideMode = null) {
+  if (!state.isHost) return;
+  const chosenMode = overrideMode || elSelMode.value;
+  elSelMode.value = chosenMode;
+
+  let aiVal = parseInt(elSelAiCount.value, 10);
+  if (chosenMode === "pvp") {
+    aiVal = 0;
+  } else if (chosenMode === "coop" && aiVal === 0) {
+    aiVal = 3;
+  }
+
+  sendWS({
+    type: "update_settings",
+    mode: chosenMode,
+    map_shape: elSelMapShape.value,
+    win_condition: elSelWin.value,
+    map_size: elSelMapSize.value,
+    ai_count: aiVal,
+    ai_difficulty: elSelAiDiff.value,
+  });
+}
+
+elModeTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    if (!state.isHost) return;
+    pushLobbySettings(tab.dataset.mode);
+  });
+});
+
+[elSelMapShape, elSelWin, elSelMapSize, elSelAiCount, elSelAiDiff].forEach((el) => {
+  el.addEventListener("change", () => pushLobbySettings());
+});
+
+document.getElementById("btnSaveName").onclick = () => {
+  const clean = elPlayerNameInput.value.trim();
+  if (clean) {
+    state.myName = clean;
+    localStorage.setItem(STORAGE_NAME_KEY, clean);
+    sendWS({ type: "update_profile", name: clean, tribe_id: state.myTribe });
+    showToast("Commander name saved!");
+  }
+};
+
+elPlayerNameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("btnSaveName").click();
+});
+
+elBtnToggleReady.onclick = () => {
+  const clean = elPlayerNameInput.value.trim();
+  if (clean) {
+    state.myName = clean;
+    localStorage.setItem(STORAGE_NAME_KEY, clean);
+  }
+  sendWS({
+    type: "update_profile",
+    name: state.myName || "Commander",
+    tribe_id: state.myTribe,
+    ready: !state.isReady,
+  });
+};
+
+elBtnStartMatch.onclick = () => sendWS({ type: "start_game" });
+elBtnReturnLobbyTop.onclick = () => {
+  const num = state.game?.match_number;
+  sendWS({ type: "leave_to_lobby" });
+  if (num) {
+    showToast(`Match #${num} saved in Continue Mode — resume anytime!`);
+  }
+};
+elBtnVictoryLobby.onclick = () => sendWS({ type: "leave_to_lobby" });
+document.getElementById("btnDismissVictory").onclick = () => {
+  state.victoryDismissed = true;
+  elVictoryModal.classList.add("hidden");
+};
+
+function copyLanUrl() {
+  navigator.clipboard?.writeText(state.lanUrl);
+  showToast(`Copied LAN Join URL: ${state.lanUrl}`);
+  const hint = document.getElementById("copyHintText");
+  if (hint) {
+    hint.textContent = "✓ Copied to Clipboard!";
+    setTimeout(() => (hint.textContent = "Tap to Copy Link"), 1800);
+  }
+}
+document.getElementById("btnCopyLanLobby").onclick = copyLanUrl;
+document.getElementById("btnCopyLanHud").onclick = copyLanUrl;
+
+// ---------------- Separated Player Chat & Battle Logs ----------------
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function resetPlayerChat(history, scopeLabel = "Lobby Chat") {
+  elChatHeaderTitle.textContent = scopeLabel;
+  elChatMessages.innerHTML = "";
+  if (!history.length) {
+    elChatMessages.innerHTML = `<div id="emptyChatHint" class="empty-feed-hint">No messages in ${escapeHtml(
+      scopeLabel
+    )} yet!</div>`;
+    return;
+  }
+  history.forEach((m) => appendChatMessage(m, false));
+}
+
+function appendChatMessage(m, isLive = false) {
+  if (!m) return;
+  const hint = document.getElementById("emptyChatHint");
+  if (hint) hint.remove();
+
+  const div = document.createElement("div");
+  div.className = "chat-item";
+  const tribeBadge = m.tribe
+    ? `<span class="ai-tag" style="margin-right:5px">${escapeHtml(m.tribe)}</span>`
+    : "";
+  div.innerHTML = `
+    <span class="chat-time">${escapeHtml(m.ts)}</span>
+    ${tribeBadge}<span class="chat-sender" style="color:${m.color || "#60a5fa"}">${escapeHtml(m.sender)}:</span>
+    <span>${escapeHtml(m.text)}</span>
+  `;
+  elChatMessages.appendChild(div);
+  elChatMessages.scrollTop = elChatMessages.scrollHeight;
+
+  if (isLive && (!state.drawerOpen || state.activeDrawerTab !== "chat")) {
+    state.unreadChat += 1;
+    updateUnreadBadge();
+  }
+}
+
+function resetBattleLogs(logs) {
+  elBattleLogMessages.innerHTML = "";
+  battleEventCount = 0;
+  if (!logs.length) {
+    elBattleLogMessages.innerHTML =
+      '<div id="emptyBattleHint" class="empty-feed-hint">Battle events will appear here...</div>';
+    elBattleLogCount.textContent = "0";
+    return;
+  }
+  logs.forEach(appendBattleLog);
+}
+
+function appendBattleLog(entry) {
+  if (!entry) return;
+  const hint = document.getElementById("emptyBattleHint");
+  if (hint) hint.remove();
+
+  battleEventCount += 1;
+  elBattleLogCount.textContent = String(battleEventCount);
+
+  const div = document.createElement("div");
+  div.className = "battle-log-item";
+  div.innerHTML = `<span class="chat-time">${escapeHtml(entry.ts)}</span> ${escapeHtml(entry.text)}`;
+  elBattleLogMessages.appendChild(div);
+  elBattleLogMessages.scrollTop = elBattleLogMessages.scrollHeight;
+}
+
+elChatForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const txt = elChatInput.value.trim();
+  if (!txt) return;
+  sendWS({ type: "chat", text: txt });
+  elChatInput.value = "";
+});
+
+// ---------------- Top HUD, Separate Score Section & Bottom Dock ----------------
+function updateTopHudAndDock() {
+  const g = state.game;
+  if (!g) return;
+
+  if (g.me) {
+    const tribeName = state.catalog?.tribes[g.me.tribe_id]?.name || g.me.name;
+    elMyColorDot.style.background = g.me.color;
+    elMyColorDot.style.color = g.me.color;
+    elMyTribeLabel.textContent = `${g.me.name} (${tribeName})`;
+    elHudStars.textContent = g.me.stars;
+    elHudIncome.textContent = `+${g.me.income}`;
+    elHudScore.textContent = g.me.score.toLocaleString();
+
+    const myRankIdx = (g.leaderboard || []).findIndex((e) => e.id === g.me.id);
+    elHudMyRank.textContent = myRankIdx >= 0 ? `#${myRankIdx + 1}` : "#—";
+
+    const activeCount = (g.me.active_heroes || []).length;
+    elHeroCountBadge.textContent = `${activeCount}/4`;
+  } else {
+    elMyColorDot.style.background = "#94a3b8";
+    elMyTribeLabel.textContent = "Spectating";
+    elHudStars.textContent = "—";
+    elHudIncome.textContent = "";
+    elHudScore.textContent = "—";
+    elHudMyRank.textContent = "👁";
+    elHeroCountBadge.textContent = "0/4";
+  }
+
+  elIncomeBarFill.style.width = `${Math.min(100, Math.round(g.income_progress * 100))}%`;
+  const matchTag = g.match_number ? `#${g.match_number} • ` : "";
+  const shapeShort = state.catalog?.map_shapes?.[g.map_shape]?.name || g.map_shape || "";
+  elHudModeChip.textContent =
+    matchTag +
+    (g.mode === "pvp" ? "⚔️ PvP" : g.mode === "coop" ? "🤝 Co-op" : "👑 FFA") +
+    (shapeShort ? ` • ${shapeShort}` : "");
+}
+
+function renderLeaderboard() {
+  const g = state.game;
+  if (!g) return;
+  elCycleCounter.textContent = `Cycle ${g.cycle}`;
+  elLeaderboardList.innerHTML = "";
+
+  g.leaderboard.forEach((entry, idx) => {
+    const row = document.createElement("div");
+    const isMe = g.me && entry.id === g.me.id;
+    row.className = `lb-row ${isMe ? "me" : ""} ${!entry.alive ? "dead" : ""}`;
+    const b = entry.breakdown || {};
+    row.title = `Cities: ${b.cities || 0} | Territory: ${b.territory || 0} | Military: ${b.military || 0} | Science: ${b.science || 0} | Combat: ${b.combat || 0}`;
+    row.innerHTML = `
+      <span class="lb-rank">#${idx + 1}</span>
+      <span class="dot" style="background:${entry.color};color:${entry.color}"></span>
+      <div class="lb-info">
+        <div class="lb-name">
+          <span>${escapeHtml(entry.name)}</span>
+          ${entry.is_ai ? '<span class="ai-tag">AI</span>' : ""}
+        </div>
+        <div class="lb-meta">${escapeHtml(entry.tribe_name)} • 🏰 ${entry.cities} • ⚔️ ${entry.kills}</div>
+      </div>
+      <div class="lb-score">${entry.score.toLocaleString()}</div>
+    `;
+    elLeaderboardList.appendChild(row);
+  });
+}
+
+function renderVictoryModal(winner, leaderboard) {
+  elVictoryModal.classList.remove("hidden");
+  elVictoryTitle.textContent = winner.title;
+  elVictoryReason.textContent = winner.reason;
+  elVictoryScoreboard.innerHTML = "";
+
+  leaderboard.forEach((entry, idx) => {
+    const row = document.createElement("div");
+    row.className = "lb-row";
+    row.innerHTML = `
+      <span class="lb-rank">#${idx + 1}</span>
+      <span class="dot" style="background:${entry.color};color:${entry.color}"></span>
+      <div class="lb-info">
+        <div class="lb-name">${escapeHtml(entry.name)} <span style="color:#94a3b8;font-weight:500">(${escapeHtml(entry.tribe_name)})</span></div>
+      </div>
+      <div class="lb-score">${entry.score.toLocaleString()} pts</div>
+    `;
+    elVictoryScoreboard.appendChild(row);
+  });
+}
+
+// ---------------- Client-Side Reachability & Target Preview ----------------
+function areAlliedClient(fidA, fidB) {
+  if (!fidA || !fidB || !state.game) return false;
+  if (fidA === fidB) return true;
+  if (state.game.mode === "coop") {
+    const fa = state.game.factions[fidA];
+    const fb = state.game.factions[fidB];
+    if (fa && fb) return fa.is_ai === fb.is_ai;
+  }
+  return false;
+}
+
+function unitAtClient(gx, gy) {
+  if (!state.game) return null;
+  return state.game.units.find((u) => u.x === gx && u.y === gy) || null;
+}
+
+function cityAtClient(gx, gy) {
+  if (!state.game) return null;
+  return state.game.cities.find((c) => c.x === gx && c.y === gy) || null;
+}
+
+function computeValidMovesClient(unit) {
+  const res = new Set();
+  const g = state.game;
+  if (!g || !g.me || unit.owner !== g.me.id || unit.cd_rem > 0.05) return res;
+
+  const spec = getUnitSpecClient(unit);
+  if (!spec) return res;
+
+  const isFlying = Boolean(spec.flying) && !unit.embarked;
+  const maxMp = unit.embarked ? 2.0 : Number(spec.move);
+  const techs = new Set(g.me.techs);
+  const hasClimbing = techs.has("climbing") || isFlying;
+  const hasSailing = techs.has("sailing");
+
+  const bestRem = new Map([[`${unit.x},${unit.y}`, maxMp]]);
+  const queue = [[unit.x, unit.y, maxMp]];
+
+  while (queue.length > 0) {
+    const [cx, cy, rem] = queue.shift();
+    if (rem <= 0.01) continue;
+
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= g.size || ny >= g.size) continue;
+
+        const tile = g.tiles[ny][nx];
+        if (!tile || tile.t === "void" || tile.t === "chasm") continue;
+
+        const occ = unitAtClient(nx, ny);
+        if (occ && !areAlliedClient(unit.owner, occ.owner)) continue;
+
+        if (tile.t === "mountain" && !hasClimbing) continue;
+        if (tile.t === "water" && !hasSailing) continue;
+
+        const fromTile = g.tiles[cy][cx];
+        const fromWater = fromTile?.t === "water";
+        const toWater = tile.t === "water";
+        const stepOnRoad =
+          (tile.rd || tile.t === "road" || tile.c) &&
+          (fromTile?.rd || fromTile?.t === "road" || fromTile?.c);
+
+        let newRem = rem - 1.0;
+        if (fromWater !== toWater) {
+          newRem = 0.0;
+        } else if (stepOnRoad && !toWater) {
+          newRem = rem - 0.5;
+        } else if (
+          (tile.t === "mountain" || tile.t === "forest" || tile.t === "swamp") &&
+          !toWater &&
+          !isFlying
+        ) {
+          newRem = 0.0;
+        }
+
+        let nearEnemy = false;
+        for (let ey = ny - 1; ey <= ny + 1; ey++) {
+          for (let ex = nx - 1; ex <= nx + 1; ex++) {
+            const eu = unitAtClient(ex, ey);
+            if (eu && !areAlliedClient(unit.owner, eu.owner)) nearEnemy = true;
+          }
+        }
+        if (nearEnemy) newRem = 0.0;
+
+        const key = `${nx},${ny}`;
+        if (!bestRem.has(key) || newRem > bestRem.get(key) + 0.01) {
+          bestRem.set(key, Math.max(0, newRem));
+          if (!occ) res.add(key);
+          if (newRem > 0.01) queue.push([nx, ny, newRem]);
+        }
+      }
+    }
+  }
+  return res;
+}
+
+function computeValidTargetsClient(unit) {
+  const g = state.game;
+  if (!g || !g.me || unit.owner !== g.me.id || unit.cd_rem > 0.05) return [];
+  const spec = getUnitSpecClient(unit);
+  if (!spec) return [];
+  const rng = unit.embarked ? 2 : spec.range;
+  return g.units.filter((other) => {
+    if (areAlliedClient(unit.owner, other.owner)) return false;
+    const dist = Math.max(Math.abs(unit.x - other.x), Math.abs(unit.y - other.y));
+    return dist <= rng;
+  });
+}
+
+// ---------------- Selection & Bottom Action Strip ----------------
+function refreshSelectionValidity() {
+  if (!state.selection || !state.game) return;
+  if (state.selection.unitId) {
+    const u = state.game.units.find((item) => item.id === state.selection.unitId);
+    if (u) {
+      state.selection.x = u.x;
+      state.selection.y = u.y;
+    } else {
+      state.selection.unitId = null;
+      state.selection.mode = "tile";
+    }
+  }
+}
+
+function renderBottomInspector() {
+  const sel = state.selection;
+  const g = state.game;
+  if (!sel || !g || !g.tiles[sel.y] || !g.tiles[sel.y][sel.x] || g.tiles[sel.y][sel.x].t === "void") {
+    elBottomInspector.classList.add("hidden");
+    return;
+  }
+
+  const tile = g.tiles[sel.y][sel.x];
+  const city = cityAtClient(sel.x, sel.y);
+  const unit = sel.unitId
+    ? g.units.find((u) => u.id === sel.unitId)
+    : unitAtClient(sel.x, sel.y);
+
+  elBottomInspector.classList.remove("hidden");
+  elInspectorContent.innerHTML = "";
+
+  const myId = g.me ? g.me.id : null;
+  const myTribeId = g.me ? g.me.tribe_id : "solaris";
+  const myStars = g.me ? g.me.stars : 0;
+  const myTechs = new Set(g.me ? g.me.techs : []);
+
+  // 1. UNIT / HERO MODE
+  if (sel.mode === "unit" && unit) {
+    const spec = getUnitSpecClient(unit);
+    if (!spec) return;
+    const ownerFac = g.factions[unit.owner];
+    const unitTribeId = ownerFac ? ownerFac.tribe_id : "solaris";
+    const isMine = unit.owner === myId;
+    const ready = unit.cd_rem <= 0.05;
+    const isHero = Boolean(unit.hero_id);
+    const thumbSrc = unit.embarked
+      ? `/static/assets/tribes/${unitTribeId}/units/boat.png`
+      : isHero
+      ? `/static/assets/heroes/${unit.hero_id}.png`
+      : `/static/assets/tribes/${unitTribeId}/units/${unit.type}.png`;
+
+    const titleText = isHero
+      ? `🦸 ${spec.name} • ${spec.class_name}`
+      : `${unit.veteran ? "★ " : ""}${spec.name}${unit.embarked ? " (Boat)" : ""}`;
+
+    const liveAtk = unit.atk !== undefined ? unit.atk : spec.atk;
+    const liveDef = unit.def !== undefined ? unit.def : spec.def;
+    const baseAtk = unit.embarked ? 2.5 : spec.atk;
+    const baseDef = unit.embarked ? 2.0 : spec.def;
+    const atkBuffed = liveAtk > baseAtk + 0.01;
+    const defBuffed = liveDef > baseDef + 0.01;
+
+    const headerWrap = document.createElement("div");
+    headerWrap.className = "insp-header-wrap";
+    headerWrap.innerHTML = `
+      <img class="insp-thumb" src="${thumbSrc}" alt="" />
+      <div>
+        <div class="insp-title">
+          <span class="dot" style="background:${ownerFac?.color || "#fff"}"></span>
+          <span>${escapeHtml(titleText)}</span>
+          ${spec.flying && !unit.embarked ? '<span class="flying-badge">🕊️ FLY</span>' : ""}
+        </div>
+        <div class="insp-sub">
+          HP ${unit.hp}/${unit.max_hp} •
+          ATK <strong style="color:${atkBuffed ? "#4ade80" : "inherit"}">${liveAtk}</strong> •
+          DEF <strong style="color:${defBuffed ? "#38bdf8" : "inherit"}">${liveDef}</strong> • ${
+            ready ? '<strong style="color:#4ade80">Ready</strong>' : `${unit.cd_rem.toFixed(1)}s`
+          }
+        </div>
+      </div>
+    `;
+    elInspectorContent.appendChild(headerWrap);
+
+    const actionsDiv = document.createElement("div");
+    actionsDiv.className = "insp-actions";
+
+    if (isMine) {
+      // Hero Active Ability Button!
+      if (isHero) {
+        const abReady = (unit.ab_rem || 0) <= 0.05;
+        const abSub = abReady
+          ? "✨ Cast Now!"
+          : `⏳ ${(unit.ab_rem || 0).toFixed(1)}s CD`;
+        const abBtn = makeActionBtn(
+          `✨ ${spec.ability_name}`,
+          abSub,
+          !abReady,
+          false,
+          null,
+          () => {
+            sendWS({ type: "action", action: "use_ability", unit_id: unit.id });
+          },
+          "ability-card"
+        );
+        abBtn.title = spec.ability_desc || "";
+        actionsDiv.appendChild(abBtn);
+      }
+
+      if (city && !areAlliedClient(myId, city.owner)) {
+        actionsDiv.appendChild(
+          makeActionBtn("🏴 Capture City", "+Stars & Territory", !ready, true, null, () => {
+            sendWS({ type: "action", action: "capture", unit_id: unit.id });
+          })
+        );
+      }
+
+      if (tile.ruin) {
+        actionsDiv.appendChild(
+          makeActionBtn("🏛️ Explore Ruin", "Ancient Reward", !ready, true, null, () => {
+            sendWS({ type: "action", action: "explore_ruin", unit_id: unit.id });
+          })
+        );
+      }
+
+      if (unit.kills >= 3 && !unit.veteran) {
+        actionsDiv.appendChild(
+          makeActionBtn("⭐ Veteran", "+5 Max HP & Full Heal", false, true, null, () => {
+            sendWS({ type: "action", action: "promote", unit_id: unit.id });
+          })
+        );
+      }
+
+      if (unit.hp < unit.max_hp) {
+        const inFriendly = areAlliedClient(myId, tile.o);
+        const healAmt = inFriendly && isHero ? 5 : inFriendly ? 4 : 2;
+        actionsDiv.appendChild(
+          makeActionBtn(`💚 Heal (+${healAmt} HP)`, "Uses Cooldown", !ready, false, null, () => {
+            sendWS({ type: "action", action: "heal", unit_id: unit.id });
+          })
+        );
+      }
+
+      // Spirit Recycling (Disband character -> convert to Stars!)
+      if (myTechs.has("free_spirit")) {
+        const refund = Math.max(1, Math.floor((Number(spec.cost) + 1) / 2));
+        actionsDiv.appendChild(
+          makeActionBtn(
+            "♻️ Convert to Stars",
+            `Remove for +${refund}★`,
+            false,
+            false,
+            null,
+            () => {
+              sendWS({ type: "action", action: "disband", unit_id: unit.id });
+              state.selection = null;
+            },
+            "disband-card"
+          )
+        );
+      }
+    }
+
+    if (city && city.owner === myId) {
+      actionsDiv.appendChild(
+        makeActionBtn(`🏰 ${city.name}`, `Lv.${city.level} City`, false, false, null, () => {
+          state.selection = { x: city.x, y: city.y, unitId: null, mode: "city" };
+          renderBottomInspector();
+        })
+      );
+    } else if (tile.b === "hero_sanctum" && tile.o === myId) {
+      actionsDiv.appendChild(
+        makeActionBtn("🏛️ Hero Sanctum", "Summon Heroes", false, false, null, () => {
+          state.selection = { x: sel.x, y: sel.y, unitId: null, mode: "tile" };
+          renderBottomInspector();
+        })
+      );
+    }
+
+    elInspectorContent.appendChild(actionsDiv);
+    return;
+  }
+
+  // 2. CITY MODE (Trains Regular Military Units Only — Heroes use separate Hero Sanctum!)
+  if (city && (sel.mode === "city" || !unit)) {
+    const isMyCity = city.owner === myId;
+    const ownerFac = city.owner ? g.factions[city.owner] : null;
+    const ownerName = ownerFac ? ownerFac.name : "Neutral Village";
+    const cityImgUrl = ownerFac
+      ? `/static/assets/tribes/${ownerFac.tribe_id}/city.png`
+      : "/static/assets/props/village.png";
+    const occupied = Boolean(unitAtClient(city.x, city.y));
+    const linkInfo =
+      !city.is_capital && city.connected
+        ? ' • <strong style="color:#facc15">🔗 Linked (+1★/cycle)</strong>'
+        : "";
+
+    const headerWrap = document.createElement("div");
+    headerWrap.className = "insp-header-wrap";
+    headerWrap.innerHTML = `
+      <img class="insp-thumb" src="${cityImgUrl}" alt="" />
+      <div>
+        <div class="insp-title">${city.is_capital ? "👑" : "🏰"} ${escapeHtml(city.name)} (Lv.${city.level})</div>
+        <div class="insp-sub">${escapeHtml(ownerName)} • Pop ${city.pop}/${city.pop_needed} • Units ${city.unit_count}/${city.unit_cap}${linkInfo}</div>
+      </div>
+    `;
+    elInspectorContent.appendChild(headerWrap);
+
+    const actionsDiv = document.createElement("div");
+    actionsDiv.className = "insp-actions";
+
+    if (unit) {
+      const uSpec = getUnitSpecClient(unit);
+      actionsDiv.appendChild(
+        makeActionBtn("🗡️ Select Unit", uSpec ? uSpec.name : "Unit", false, false, null, () => {
+          state.selection = { x: unit.x, y: unit.y, unitId: unit.id, mode: "unit" };
+          renderBottomInspector();
+        })
+      );
+    }
+
+    if (isMyCity && state.catalog) {
+      Object.values(state.catalog.units)
+        .filter((u) => u.trainable)
+        .forEach((uSpec) => {
+          const unlocked = !uSpec.req_tech || myTechs.has(uSpec.req_tech);
+          if (!unlocked) return;
+          const canTrain =
+            !occupied && city.unit_count < city.unit_cap && myStars >= uSpec.cost;
+          let subLabel = `★ ${uSpec.cost} • ${uSpec.atk}/${uSpec.def}`;
+          if (occupied) subLabel = `★ ${uSpec.cost} (Occupied)`;
+          else if (city.unit_count >= city.unit_cap) subLabel = "Cap Full";
+
+          const iconSrc = `/static/assets/tribes/${myTribeId}/units/${uSpec.id}.png`;
+          actionsDiv.appendChild(
+            makeActionBtn(uSpec.name, subLabel, !canTrain, false, iconSrc, () => {
+              sendWS({
+                type: "action",
+                action: "train",
+                city_id: city.id,
+                unit_type: uSpec.id,
+              });
+            })
+          );
+        });
+    }
+
+    elInspectorContent.appendChild(actionsDiv);
+    return;
+  }
+
+  // 3A. DEDICATED HERO SANCTUM ESTABLISHMENT MODE
+  if (tile.b === "hero_sanctum") {
+    const isMySanctum = tile.o === myId;
+    if (isMySanctum) {
+      state.preferredSanctum = [sel.x, sel.y];
+    }
+    const ownerFac = tile.o ? g.factions[tile.o] : null;
+    const headerWrap = document.createElement("div");
+    headerWrap.className = "insp-header-wrap";
+    headerWrap.innerHTML = `
+      <div>
+        <div class="insp-title">🏛️ Hero Sanctum Establishment</div>
+        <div class="insp-sub">${escapeHtml(ownerFac ? ownerFac.name : "Realm")} • Produces 4 Unique Realm Heroes • (${sel.x}, ${sel.y})</div>
+      </div>
+    `;
+    elInspectorContent.appendChild(headerWrap);
+
+    const actionsDiv = document.createElement("div");
+    actionsDiv.className = "insp-actions";
+
+    if (unit) {
+      const uSpec = getUnitSpecClient(unit);
+      actionsDiv.appendChild(
+        makeActionBtn("🗡️ Select Unit", uSpec ? uSpec.name : "Unit", false, false, null, () => {
+          state.selection = { x: unit.x, y: unit.y, unitId: unit.id, mode: "unit" };
+          renderBottomInspector();
+        })
+      );
+    }
+
+    if (isMySanctum && state.catalog) {
+      const heroIds = state.catalog.tribes[myTribeId]?.heroes || [];
+      const activeSet = new Set(g.me?.active_heroes || []);
+      heroIds.forEach((hid) => {
+        const h = state.catalog.heroes[hid];
+        if (!h) return;
+        const isActive = activeSet.has(hid);
+        const canSummon = !isActive && myStars >= h.cost;
+        const portrait = `/static/assets/heroes/${h.id}.png`;
+        actionsDiv.appendChild(
+          makeActionBtn(
+            h.name,
+            isActive ? "🟢 Active" : `★ ${h.cost} • ${h.class_name}`,
+            isActive ? false : !canSummon,
+            canSummon,
+            portrait,
+            () => {
+              if (isActive) {
+                const liveHero = g.units.find((u) => u.hero_id === hid && u.owner === myId);
+                if (liveHero) {
+                  renderer.centerOnGrid(liveHero.x, liveHero.y);
+                  state.selection = {
+                    x: liveHero.x,
+                    y: liveHero.y,
+                    unitId: liveHero.id,
+                    mode: "unit",
+                  };
+                  renderBottomInspector();
+                }
+              } else {
+                sendWS({
+                  type: "action",
+                  action: "summon_hero",
+                  hero_id: h.id,
+                  x: sel.x,
+                  y: sel.y,
+                });
+              }
+            },
+            isActive ? "" : "ability-card"
+          )
+        );
+      });
+
+      actionsDiv.appendChild(
+        makeActionBtn("📜 Pantheon Details", "Abilities & Lore", false, false, null, () =>
+          openHeroModal([sel.x, sel.y])
+        )
+      );
+
+      actionsDiv.appendChild(
+        makeActionBtn(
+          "💥 Destroy Sanctum",
+          "Relocate (+2★)",
+          false,
+          false,
+          null,
+          () => {
+            sendWS({
+              type: "action",
+              action: "destroy_sanctum",
+              x: sel.x,
+              y: sel.y,
+            });
+          },
+          "disband-card"
+        )
+      );
+    }
+
+    elInspectorContent.appendChild(actionsDiv);
+    return;
+  }
+
+  // 3B. TERRAIN / RESOURCE HARVEST / ROAD PAVING MODE
+  const terrainNames = {
+    field: "Grassland Field",
+    forest: "Forest (+25% DEF)",
+    mountain: "Mountain (+50% DEF)",
+    water: "Coastal Waters",
+    sand: "Sunscorched Dunes",
+    swamp: "Mire Marsh (+15% DEF)",
+    road: "Imperial Causeway (Fast Move)",
+    chasm: "Magma Rift (Impassable)",
+  };
+  const resLabel = tile.b
+    ? `Building: ${tile.b.replace("_", " ")}`
+    : tile.r
+    ? `Resource: ${tile.r.toUpperCase()}`
+    : tile.ruin
+    ? "Ancient Ruins"
+    : tile.rd
+    ? "🛤️ Imperial Road (2× Move)"
+    : "Open Tile";
+
+  const headerWrap = document.createElement("div");
+  headerWrap.className = "insp-header-wrap";
+  headerWrap.innerHTML = `
+    <div>
+      <div class="insp-title">${terrainNames[tile.t] || tile.t}</div>
+      <div class="insp-sub">${resLabel} • (${sel.x}, ${sel.y})</div>
+    </div>
+  `;
+  elInspectorContent.appendChild(headerWrap);
+
+  const actionsDiv = document.createElement("div");
+  actionsDiv.className = "insp-actions";
+
+  // Build Imperial Road on passable land (connects Cities to Capital!)
+  const canPaveTerrain =
+    ["field", "forest", "sand", "swamp"].includes(tile.t) &&
+    !tile.rd &&
+    !tile.c &&
+    (!tile.o || areAlliedClient(myId, tile.o));
+
+  if (canPaveTerrain && g.me) {
+    if (myTechs.has("roads")) {
+      const affordRoad = myStars >= 2;
+      actionsDiv.appendChild(
+        makeActionBtn(
+          "🛤️ Pave Road",
+          "★ 2 • Link Cities to Capital",
+          !affordRoad,
+          affordRoad,
+          null,
+          () => {
+            sendWS({
+              type: "action",
+              action: "build_road",
+              x: sel.x,
+              y: sel.y,
+            });
+          }
+        )
+      );
+    } else if (tile.o === myId) {
+      actionsDiv.appendChild(
+        makeActionBtn(
+          "🔒 Pave Road",
+          "Needs Imperial Roads",
+          false,
+          false,
+          null,
+          () => openTechModal("roads")
+        )
+      );
+    }
+  }
+
+  if (tile.o === myId && !tile.b && !tile.ruin && state.catalog) {
+    const landTerrains = ["field", "forest", "sand", "mountain", "swamp", "road"];
+    Object.values(state.catalog.harvest_actions).forEach((act) => {
+      if (act.req_resource && tile.r !== act.req_resource) return;
+      if (act.req_terrain === "land") {
+        if (!landTerrains.includes(tile.t)) return;
+      } else if (act.req_terrain && tile.t !== act.req_terrain) {
+        return;
+      }
+
+      const hasTech = myTechs.has(act.req_tech);
+      const canAfford = myStars >= act.cost;
+      const reqTechName = state.catalog.techs[act.req_tech]?.name || act.req_tech;
+      const isSanctumAct = act.id === "build_sanctum";
+      const mySanctums = g.me?.sanctums || [];
+
+      if (isSanctumAct && hasTech && mySanctums.length >= 1) {
+        const [sx, sy] = mySanctums[0];
+        actionsDiv.appendChild(
+          makeActionBtn(
+            "🏛️ Sanctum (1/1 Max)",
+            `Destroy (${sx},${sy}) first`,
+            false,
+            false,
+            null,
+            () => {
+              renderer.centerOnGrid(sx, sy);
+              state.selection = { x: sx, y: sy, unitId: null, mode: "tile" };
+              renderBottomInspector();
+              showToast("Destroy your existing Hero Sanctum first to place a new one!");
+            }
+          )
+        );
+        return;
+      }
+
+      const label = isSanctumAct ? "🏛️ Build Hero Sanctum" : act.name;
+      const sub = isSanctumAct
+        ? `★ ${act.cost} • Limit 1/1`
+        : `★ ${act.cost} • +${act.pop} Pop`;
+
+      if (hasTech) {
+        actionsDiv.appendChild(
+          makeActionBtn(
+            label,
+            sub,
+            !canAfford,
+            canAfford && !isSanctumAct,
+            null,
+            () => {
+              sendWS({
+                type: "action",
+                action: "harvest",
+                x: sel.x,
+                y: sel.y,
+                harvest_id: act.id,
+              });
+            },
+            isSanctumAct ? "ability-card" : ""
+          )
+        );
+      } else {
+        actionsDiv.appendChild(
+          makeActionBtn(
+            `🔒 ${act.name}`,
+            `Needs ${reqTechName}`,
+            false,
+            false,
+            null,
+            () => openTechModal(act.req_tech)
+          )
+        );
+      }
+    });
+  }
+
+  elInspectorContent.appendChild(actionsDiv);
+}
+
+function makeActionBtn(
+  title,
+  sub,
+  disabled,
+  highlight,
+  iconUrl,
+  onClick,
+  extraClass = ""
+) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `act-card ${highlight ? "highlight" : ""} ${extraClass}`.trim();
+  btn.disabled = disabled;
+  btn.innerHTML = `
+    ${iconUrl ? `<img class="act-card-icon" src="${iconUrl}" alt="" />` : ""}
+    <div class="act-card-text">
+      <span class="act-name">${escapeHtml(title)}</span>
+      <span class="act-cost">${escapeHtml(sub)}</span>
+    </div>
+  `;
+  btn.onclick = onClick;
+  return btn;
+}
+
+// ---------------- 4 Unique Realm Heroes Modal (Produced at Hero Sanctum!) ----------------
+function pickSanctumForMe() {
+  const g = state.game;
+  if (!g || !g.me) return null;
+  const sanctums = g.me.sanctums || [];
+  if (!sanctums.length) return null;
+
+  if (state.preferredSanctum) {
+    const [px, py] = state.preferredSanctum;
+    const match = sanctums.find(([sx, sy]) => sx === px && sy === py);
+    if (match) return match;
+  }
+  return sanctums[0];
+}
+
+function openHeroModal(sanctumCoords = null) {
+  if (!state.game || !state.catalog) return;
+  if (sanctumCoords) state.preferredSanctum = sanctumCoords;
+  elHeroModal.classList.remove("hidden");
+  renderHeroModal();
+}
+
+function renderHeroModal() {
+  const g = state.game;
+  if (!g || !state.catalog) return;
+
+  const myTribeId = g.me ? g.me.tribe_id : state.myTribe || "solaris";
+  const tribeSpec = state.catalog.tribes[myTribeId];
+  const heroIds = tribeSpec?.heroes || [];
+  const activeSet = new Set(g.me ? g.me.active_heroes || [] : []);
+  const myTechs = new Set(g.me ? g.me.techs || [] : []);
+  const myStars = g.me ? g.me.stars : 0;
+  const targetSanctum = pickSanctumForMe();
+  const hasAscension = myTechs.has("ascension");
+  const hasAtkBuff = myTechs.has("battlecraft");
+  const hasDefBuff = myTechs.has("fortification");
+
+  elHeroModalTitle.textContent = `🦸 ${tribeSpec?.name || "Realm"} Pantheon (4 Unique Heroes)`;
+  elHeroModalStars.textContent = `${myStars}★`;
+
+  // Hero Sanctum Status Banner
+  if (g.me) {
+    elHeroSanctumNotice.classList.remove("hidden");
+    if (!myTechs.has("hero_sanctum") && !targetSanctum) {
+      elHeroSanctumNotice.innerHTML = `
+        <div>
+          <strong style="color:#fde047">🔒 Hall of Legends Required</strong><br/>
+          <span>Heroes are produced at a separate <strong>🏛️ Hero Sanctum</strong> establishment (not at Cities or Capitals). Unlock <strong>Hall of Legends</strong> in the Skill Tree first!</span>
+        </div>
+        <button id="btnJumpSanctumTech" type="button" class="secondary-btn">✨ Open Skill Tree</button>
+      `;
+      document.getElementById("btnJumpSanctumTech").onclick = () => {
+        elHeroModal.classList.add("hidden");
+        openTechModal("hero_sanctum");
+      };
+    } else if (!targetSanctum) {
+      elHeroSanctumNotice.innerHTML = `
+        <div>
+          <strong style="color:#c084fc">🏗️ Build Your Hero Sanctum Establishment</strong><br/>
+          <span><strong>Hall of Legends</strong> is unlocked! Tap any open land tile inside your territory to construct a <strong>🏛️ Hero Sanctum (★5)</strong>.</span>
+        </div>
+      `;
+    } else {
+      elHeroSanctumNotice.innerHTML = `
+        <div>
+          <strong style="color:#4ade80">🏛️ Hero Sanctum (1/1) Active at (${targetSanctum[0]}, ${targetSanctum[1]})</strong><br/>
+          <span>Only 1 Sanctum can exist at a time. Destroy it first if you want to relocate it.</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btnFocusSanctumTile" type="button" class="secondary-btn">📍 Locate</button>
+          <button id="btnDestroySanctumModal" type="button" class="secondary-btn" style="border-color:#f87171;color:#fecaca">💥 Destroy (+2★)</button>
+        </div>
+      `;
+      document.getElementById("btnFocusSanctumTile").onclick = () => {
+        elHeroModal.classList.add("hidden");
+        renderer.centerOnGrid(targetSanctum[0], targetSanctum[1]);
+        state.selection = {
+          x: targetSanctum[0],
+          y: targetSanctum[1],
+          unitId: null,
+          mode: "tile",
+        };
+        renderBottomInspector();
+      };
+      document.getElementById("btnDestroySanctumModal").onclick = () => {
+        sendWS({
+          type: "action",
+          action: "destroy_sanctum",
+          x: targetSanctum[0],
+          y: targetSanctum[1],
+        });
+      };
+    }
+  } else {
+    elHeroSanctumNotice.classList.add("hidden");
+  }
+
+  elHeroCardsGrid.innerHTML = "";
+
+  heroIds.forEach((hid) => {
+    const h = state.catalog.heroes[hid];
+    if (!h) return;
+    const isActive = activeSet.has(hid);
+    const liveUnit = isActive
+      ? g.units.find((u) => u.hero_id === hid && u.owner === g.me?.id)
+      : null;
+
+    const shownHp = h.hp + (hasAscension ? 5 : 0);
+    const shownAtk = Number((h.atk + (hasAtkBuff ? 0.6 : 0)).toFixed(1));
+    const shownDef = Number((h.def + (hasDefBuff ? 0.6 : 0)).toFixed(1));
+    const shownCd = Number((h.ability_cd * (hasAscension ? 0.8 : 1.0)).toFixed(1));
+
+    const card = document.createElement("div");
+    card.className = `hero-card ${isActive ? "active-on-map" : ""}`;
+    card.innerHTML = `
+      <div class="hero-card-top">
+        <div class="hero-portrait-box" style="border-color:${h.aura}">
+          <img src="/static/assets/heroes/${escapeHtml(h.id)}.png" alt="${escapeHtml(h.name)}" />
+        </div>
+        <div class="hero-meta">
+          <div class="hero-name-row">
+            <strong>${escapeHtml(h.name)}</strong>
+            <span class="hero-class-badge">${escapeHtml(h.class_name)}</span>
+            ${h.flying ? '<span class="flying-badge">🕊️ FLYING</span>' : ""}
+          </div>
+          <div class="hero-stats-line">
+            ❤️ ${shownHp} HP • ⚔️ ${shownAtk} • 🛡️ ${shownDef} • 🥾 Move ${h.move} • 🎯 Rng ${h.range}
+          </div>
+        </div>
+      </div>
+      <div class="hero-ability-box">
+        <strong>✨ ${escapeHtml(h.ability_name)} (${shownCd}s CD)</strong>
+        <span>${escapeHtml(h.ability_desc)}</span>
+      </div>
+    `;
+
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+
+    if (!g.me) {
+      actionBtn.className = "hero-summon-btn";
+      actionBtn.disabled = true;
+      actionBtn.textContent = "Spectating Match";
+    } else if (isActive) {
+      actionBtn.className = "hero-summon-btn locate-btn";
+      actionBtn.textContent = `🟢 Active on Battlefield — Locate ${h.name}`;
+      actionBtn.onclick = () => {
+        elHeroModal.classList.add("hidden");
+        if (liveUnit) {
+          renderer.centerOnGrid(liveUnit.x, liveUnit.y);
+          state.selection = {
+            x: liveUnit.x,
+            y: liveUnit.y,
+            unitId: liveUnit.id,
+            mode: "unit",
+          };
+          renderBottomInspector();
+        }
+      };
+    } else if (!targetSanctum) {
+      actionBtn.className = "hero-summon-btn";
+      actionBtn.disabled = true;
+      actionBtn.textContent = myTechs.has("hero_sanctum")
+        ? `🏛️ Build Hero Sanctum First (Hero Cost: ★ ${h.cost})`
+        : `🔒 Unlock Hall of Legends & Build Sanctum (★ ${h.cost})`;
+    } else {
+      const canAfford = myStars >= h.cost;
+      actionBtn.className = "hero-summon-btn";
+      actionBtn.disabled = !canAfford;
+      actionBtn.textContent = canAfford
+        ? `⚡ Summon at Hero Sanctum (★ ${h.cost})`
+        : `Need ★ ${h.cost} Stars to Summon`;
+      actionBtn.onclick = () => {
+        sendWS({
+          type: "action",
+          action: "summon_hero",
+          hero_id: h.id,
+          x: targetSanctum[0],
+          y: targetSanctum[1],
+        });
+        elHeroModal.classList.add("hidden");
+      };
+    }
+
+    card.appendChild(actionBtn);
+    elHeroCardsGrid.appendChild(card);
+  });
+}
+
+document.getElementById("btnHeroesModal").onclick = () => openHeroModal();
+document.getElementById("btnCloseHeroes").onclick = () => elHeroModal.classList.add("hidden");
+elHeroModal.addEventListener("click", (e) => {
+  if (e.target === elHeroModal) elHeroModal.classList.add("hidden");
+});
+
+// ---------------- Radial Constellation Skill Tree Modal ----------------
+const SKILL_STAGE_W = 960;
+const SKILL_STAGE_H = 620;
+const SKILL_CX = 480;
+const SKILL_CY = 310;
+const TIER_ELLIPSE = {
+  1: { rx: 142, ry: 96 },
+  2: { rx: 258, ry: 178 },
+  3: { rx: 374, ry: 256 },
+};
+
+function getBranchAngleDeg(branchId) {
+  const meta = state.catalog?.tech_branches?.[branchId];
+  if (meta && typeof meta.angle === "number") return meta.angle;
+  const fallback = {
+    economy: -90,
+    forest: -30,
+    mobility: 30,
+    mountain: 90,
+    naval: 150,
+    legends: 210,
+  };
+  return fallback[branchId] ?? 0;
+}
+
+function getSkillCoords(tech) {
+  const deg = getBranchAngleDeg(tech.branch);
+  const rad = (deg * Math.PI) / 180;
+  const radii = TIER_ELLIPSE[tech.tier] || TIER_ELLIPSE[1];
+  return {
+    x: SKILL_CX + Math.cos(rad) * radii.rx,
+    y: SKILL_CY + Math.sin(rad) * radii.ry,
+  };
+}
+
+function openTechModal(focusTechId = null) {
+  if (!state.game || !state.catalog) return;
+  if (focusTechId && state.catalog.techs[focusTechId]) {
+    state.selectedSkillId = focusTechId;
+  } else if (!state.selectedSkillId) {
+    // Default selection: first available skill, or starting tech
+    const myTechs = new Set(state.game.me?.techs || []);
+    const firstAvail = Object.values(state.catalog.techs).find(
+      (t) => !myTechs.has(t.id) && (!t.parent || myTechs.has(t.parent))
+    );
+    state.selectedSkillId = firstAvail ? firstAvail.id : "organization";
+  }
+
+  elTechModal.classList.remove("hidden");
+  renderTechModal();
+
+  // Center viewport on mobile screens
+  requestAnimationFrame(() => {
+    if (elSkillTreeViewport.scrollWidth > elSkillTreeViewport.clientWidth) {
+      elSkillTreeViewport.scrollLeft =
+        (elSkillTreeViewport.scrollWidth - elSkillTreeViewport.clientWidth) / 2;
+    }
+    if (elSkillTreeViewport.scrollHeight > elSkillTreeViewport.clientHeight) {
+      elSkillTreeViewport.scrollTop =
+        (elSkillTreeViewport.scrollHeight - elSkillTreeViewport.clientHeight) / 2;
+    }
+  });
+}
+
+function renderTechModal() {
+  const g = state.game;
+  if (!g || !state.catalog) return;
+
+  const allTechs = Object.values(state.catalog.techs);
+  const myTechs = new Set(g.me ? g.me.techs : []);
+  const myStars = g.me ? g.me.stars : 0;
+  const myTribeId = g.me ? g.me.tribe_id : state.myTribe || "solaris";
+  const tribeName = state.catalog.tribes[myTribeId]?.name || "Realm";
+
+  elTechModalStars.textContent = `${myStars}★`;
+  elTechUnlockedCount.textContent = `${myTechs.size}/${allTechs.length}`;
+
+  // 1. Build SVG Orbital Rings & Skill-Tree Connector Lines
+  const posMap = new Map();
+  allTechs.forEach((t) => posMap.set(t.id, getSkillCoords(t)));
+
+  let svgHtml = "";
+  [1, 2, 3].forEach((tier) => {
+    const { rx, ry } = TIER_ELLIPSE[tier];
+    svgHtml += `<ellipse cx="${SKILL_CX}" cy="${SKILL_CY}" rx="${rx}" ry="${ry}" fill="none" stroke="rgba(148,163,184,0.12)" stroke-width="1.5" stroke-dasharray="5 6" />`;
+  });
+
+  allTechs.forEach((t) => {
+    const to = posMap.get(t.id);
+    const from = t.parent ? posMap.get(t.parent) : { x: SKILL_CX, y: SKILL_CY };
+    const unlocked = myTechs.has(t.id);
+    const parentMet = !t.parent || myTechs.has(t.parent);
+    const branchColor = state.catalog.tech_branches?.[t.branch]?.color || "#60a5fa";
+
+    let stroke = "rgba(71, 85, 105, 0.55)";
+    let width = "2.5";
+    let dash = 'stroke-dasharray="6 5"';
+    if (unlocked) {
+      stroke = branchColor;
+      width = "4.5";
+      dash = "";
+    } else if (parentMet) {
+      stroke = "#38bdf8";
+      width = "3.4";
+      dash = "";
+    }
+
+    svgHtml += `<line x1="${from.x.toFixed(1)}" y1="${from.y.toFixed(1)}" x2="${to.x.toFixed(1)}" y2="${to.y.toFixed(1)}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" ${dash} />`;
+  });
+  elSkillTreeSvg.innerHTML = svgHtml;
+
+  // 2. Build Central Realm Core Hub + 18 Skill Nodes
+  elSkillTreeNodesLayer.innerHTML = "";
+
+  const core = document.createElement("div");
+  core.className = "skill-core-hub";
+  core.innerHTML = `
+    <img src="/static/assets/tribes/${escapeHtml(myTribeId)}/city.png" alt="" />
+    <span>${escapeHtml(tribeName)}</span>
+  `;
+  elSkillTreeNodesLayer.appendChild(core);
+
+  allTechs.forEach((t) => {
+    const coords = posMap.get(t.id);
+    const unlocked = myTechs.has(t.id);
+    const parentMet = !t.parent || myTechs.has(t.parent);
+    const cost = g.me?.tech_costs?.[t.id] || 4 + t.tier;
+    const affordable = parentMet && !unlocked && myStars >= cost;
+    const isSelected = state.selectedSkillId === t.id;
+
+    const node = document.createElement("button");
+    node.type = "button";
+    node.className = [
+      "skill-node",
+      unlocked ? "unlocked" : parentMet ? "available" : "locked",
+      affordable ? "affordable" : "",
+      isSelected ? "selected-node" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    node.style.left = `${((coords.x / SKILL_STAGE_W) * 100).toFixed(2)}%`;
+    node.style.top = `${((coords.y / SKILL_STAGE_H) * 100).toFixed(2)}%`;
+
+    const badgeText = unlocked ? "✓" : parentMet ? `★${cost}` : `🔒${cost}`;
+    node.innerHTML = `
+      <div class="skill-node-icon-row">
+        <span class="skill-node-icon">${t.icon || "🔬"}</span>
+        <span class="skill-node-cost">${badgeText}</span>
+      </div>
+      <div class="skill-node-title">${escapeHtml(t.name)}</div>
+    `;
+
+    node.onclick = () => {
+      // If already selected and unlockable, second click unlocks immediately!
+      if (state.selectedSkillId === t.id && !unlocked && parentMet && g.me) {
+        if (myStars < cost) {
+          showToast(`Need ${cost}★ Stars to unlock ${t.name}.`, "warn");
+          return;
+        }
+        sendWS({ type: "action", action: "research", tech_id: t.id });
+        return;
+      }
+      state.selectedSkillId = t.id;
+      renderTechModal();
+    };
+
+    elSkillTreeNodesLayer.appendChild(node);
+  });
+
+  renderSkillDetailBar();
+}
+
+function renderSkillDetailBar() {
+  const g = state.game;
+  if (!g || !state.catalog) return;
+  const tech =
+    state.catalog.techs[state.selectedSkillId] ||
+    Object.values(state.catalog.techs)[0];
+  if (!tech) return;
+
+  const myTechs = new Set(g.me ? g.me.techs : []);
+  const myStars = g.me ? g.me.stars : 0;
+  const unlocked = myTechs.has(tech.id);
+  const parentMet = !tech.parent || myTechs.has(tech.parent);
+  const parentName = tech.parent ? state.catalog.techs[tech.parent]?.name : null;
+  const cost = g.me?.tech_costs?.[tech.id] || 4 + tech.tier;
+  const branchMeta = state.catalog.tech_branches?.[tech.branch];
+
+  const unlockPills = (tech.unlocks || [])
+    .map((u) => `<span class="skill-unlock-pill">${escapeHtml(u)}</span>`)
+    .join("");
+
+  elSkillDetailBar.innerHTML = `
+    <div class="skill-detail-info">
+      <div class="skill-detail-emblem" style="border-color:${branchMeta?.color || "#60a5fa"}">
+        ${tech.icon || "✨"}
+      </div>
+      <div>
+        <div class="skill-detail-title">
+          <span>${escapeHtml(tech.name)}</span>
+          <span class="subtle-badge">Tier ${tech.tier} • ${escapeHtml(branchMeta?.name || tech.branch)}</span>
+        </div>
+        <div class="skill-detail-desc">${escapeHtml(tech.desc)}</div>
+        <div class="skill-unlock-pills">${unlockPills}</div>
+      </div>
+    </div>
+    <button id="btnResearchSelectedSkill" type="button" class="skill-research-cta ${unlocked ? "owned" : ""}"></button>
+  `;
+
+  const cta = document.getElementById("btnResearchSelectedSkill");
+  if (!g.me) {
+    cta.disabled = true;
+    cta.textContent = "Spectating";
+  } else if (unlocked) {
+    cta.disabled = true;
+    cta.textContent = "✓ Skill Unlocked";
+  } else if (!parentMet) {
+    cta.disabled = false;
+    cta.textContent = `🔒 Select Prereq: ${parentName}`;
+    cta.onclick = () => {
+      state.selectedSkillId = tech.parent;
+      renderTechModal();
+    };
+  } else if (myStars < cost) {
+    cta.disabled = true;
+    cta.textContent = `Need ★ ${cost} Stars (${myStars}★)`;
+  } else {
+    cta.disabled = false;
+    cta.textContent = `⚡ Unlock Skill (★ ${cost})`;
+    cta.onclick = () => {
+      sendWS({ type: "action", action: "research", tech_id: tech.id });
+    };
+  }
+}
+
+document.getElementById("btnTechTree").onclick = () => openTechModal();
+document.getElementById("btnCloseTech").onclick = () => elTechModal.classList.add("hidden");
+elTechModal.addEventListener("click", (e) => {
+  if (e.target === elTechModal) elTechModal.classList.add("hidden");
+});
+
+// ---------------- Camera, Multi-Touch Pinch-to-Zoom & Pan ----------------
+function centerOnCapital() {
+  const g = state.game;
+  if (!g) return;
+  let targetCity = null;
+  if (g.me) {
+    targetCity =
+      g.cities.find((c) => c.owner === g.me.id && c.is_capital) ||
+      g.cities.find((c) => c.owner === g.me.id);
+  }
+  if (!targetCity && g.cities.length) {
+    targetCity = g.cities[0];
+  }
+  if (targetCity) {
+    renderer.centerOnGrid(targetCity.x, targetCity.y);
+  } else {
+    renderer.centerOnGrid(Math.floor(g.size / 2), Math.floor(g.size / 2));
+  }
+}
+
+document.getElementById("btnCenterHome").onclick = centerOnCapital;
+document.getElementById("btnZoomIn").onclick = () => {
+  renderer.zoom = Math.min(2.25, renderer.zoom * 1.18);
+};
+document.getElementById("btnZoomOut").onclick = () => {
+  renderer.zoom = Math.max(0.4, renderer.zoom / 1.18);
+};
+
+const activePointers = new Map();
+let gestureMoved = false;
+let dragAnchorX = 0;
+let dragAnchorY = 0;
+let camAnchorX = 0;
+let camAnchorY = 0;
+let pinchStartDist = 0;
+let pinchStartZoom = 1;
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  canvas.setPointerCapture?.(e.pointerId);
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size === 1) {
+    gestureMoved = false;
+    dragAnchorX = e.clientX;
+    dragAnchorY = e.clientY;
+    camAnchorX = renderer.camX;
+    camAnchorY = renderer.camY;
+  } else if (activePointers.size === 2) {
+    gestureMoved = true;
+    const pts = [...activePointers.values()];
+    pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    pinchStartZoom = renderer.zoom;
+  }
+});
+
+window.addEventListener("pointermove", (e) => {
+  const g = state.game;
+  if (g && e.pointerType === "mouse") {
+    const { gx, gy } = renderer.screenToGrid(e.clientX, e.clientY);
+    if (gx >= 0 && gy >= 0 && gx < g.size && gy < g.size) {
+      renderer.hoveredTile = { gx, gy };
+    } else {
+      renderer.hoveredTile = null;
+    }
+  }
+
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()];
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    if (pinchStartDist > 12) {
+      const ratio = dist / pinchStartDist;
+      renderer.zoom = Math.min(2.25, Math.max(0.38, pinchStartZoom * ratio));
+    }
+    return;
+  }
+
+  if (activePointers.size === 1) {
+    const dx = e.clientX - dragAnchorX;
+    const dy = e.clientY - dragAnchorY;
+    const threshold = e.pointerType === "touch" ? 9 : 6;
+    if (Math.hypot(dx, dy) > threshold) {
+      gestureMoved = true;
+      renderer.camX = camAnchorX - dx / renderer.zoom;
+      renderer.camY = camAnchorY - dy / renderer.zoom;
+    }
+  }
+});
+
+function handlePointerEnd(e) {
+  if (!activePointers.has(e.pointerId)) return;
+  const wasSingleTap = activePointers.size === 1 && !gestureMoved;
+  activePointers.delete(e.pointerId);
+
+  if (activePointers.size === 1) {
+    const rem = [...activePointers.values()][0];
+    dragAnchorX = rem.x;
+    dragAnchorY = rem.y;
+    camAnchorX = renderer.camX;
+    camAnchorY = renderer.camY;
+  }
+
+  if (wasSingleTap && e.target === canvas) {
+    handleCanvasClick(e.clientX, e.clientY);
+  }
+}
+
+window.addEventListener("pointerup", handlePointerEnd);
+window.addEventListener("pointercancel", handlePointerEnd);
+
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.91;
+    renderer.zoom = Math.min(2.25, Math.max(0.38, renderer.zoom * factor));
+  },
+  { passive: false }
+);
+
+function handleCanvasClick(clientX, clientY) {
+  const g = state.game;
+  if (!g) return;
+
+  const { gx, gy } = renderer.screenToGrid(clientX, clientY);
+  if (gx < 0 || gy < 0 || gx >= g.size || gy >= g.size) {
+    state.selection = null;
+    renderBottomInspector();
+    return;
+  }
+
+  const tile = g.tiles[gy][gx];
+  if (!tile || tile.t === "void") {
+    state.selection = null;
+    renderBottomInspector();
+    return;
+  }
+
+  const myId = g.me ? g.me.id : null;
+  const activeUnit =
+    state.selection && state.selection.mode === "unit" && state.selection.unitId
+      ? g.units.find((u) => u.id === state.selection.unitId)
+      : null;
+
+  if (activeUnit && activeUnit.owner === myId && activeUnit.cd_rem <= 0.05) {
+    const clickedEnemy = unitAtClient(gx, gy);
+    if (clickedEnemy && !areAlliedClient(myId, clickedEnemy.owner)) {
+      const targets = computeValidTargetsClient(activeUnit);
+      if (targets.some((t) => t.id === clickedEnemy.id)) {
+        sendWS({
+          type: "action",
+          action: "attack",
+          unit_id: activeUnit.id,
+          target_id: clickedEnemy.id,
+        });
+        return;
+      }
+    }
+
+    const validMoves = computeValidMovesClient(activeUnit);
+    if (validMoves.has(`${gx},${gy}`)) {
+      sendWS({
+        type: "action",
+        action: "move",
+        unit_id: activeUnit.id,
+        x: gx,
+        y: gy,
+      });
+      return;
+    }
+  }
+
+  const clickedUnit = unitAtClient(gx, gy);
+  const clickedCity = cityAtClient(gx, gy);
+
+  if (
+    state.selection &&
+    state.selection.x === gx &&
+    state.selection.y === gy &&
+    clickedUnit &&
+    clickedCity
+  ) {
+    if (state.selection.mode === "unit") {
+      state.selection = { x: gx, y: gy, unitId: null, mode: "city" };
+    } else {
+      state.selection = { x: gx, y: gy, unitId: clickedUnit.id, mode: "unit" };
+    }
+    renderBottomInspector();
+    return;
+  }
+
+  if (clickedUnit) {
+    state.selection = { x: gx, y: gy, unitId: clickedUnit.id, mode: "unit" };
+  } else if (clickedCity) {
+    state.selection = { x: gx, y: gy, unitId: null, mode: "city" };
+  } else {
+    state.selection = { x: gx, y: gy, unitId: null, mode: "tile" };
+  }
+  renderBottomInspector();
+}
+
+// Keyboard shortcuts
+const keysDown = new Set();
+window.addEventListener("keydown", (e) => {
+  if (
+    document.activeElement &&
+    ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)
+  ) {
+    if (e.key === "Escape") document.activeElement.blur();
+    return;
+  }
+
+  if (e.key === "t" || e.key === "T") {
+    if (elTechModal.classList.contains("hidden")) openTechModal();
+    else elTechModal.classList.add("hidden");
+  } else if (e.key === "h" || e.key === "H") {
+    if (elHeroModal.classList.contains("hidden")) openHeroModal();
+    else elHeroModal.classList.add("hidden");
+  } else if (e.key === "c" || e.key === "C" || e.key === " ") {
+    centerOnCapital();
+  } else if (e.key === "Escape") {
+    elTechModal.classList.add("hidden");
+    elHeroModal.classList.add("hidden");
+    setDrawerOpen(false);
+    state.selection = null;
+    renderBottomInspector();
+  } else if (e.key === "Enter" && state.game && !isMobileViewport()) {
+    setDrawerTab("chat");
+    setDrawerOpen(true);
+    elChatInput.focus();
+  } else {
+    keysDown.add(e.key.toLowerCase());
+  }
+});
+
+window.addEventListener("keyup", (e) => {
+  keysDown.delete(e.key.toLowerCase());
+});
+
+// ---------------- Main 60 FPS Render Loop ----------------
+let lastFrame = performance.now();
+let inspectorTimerAccum = 0;
+
+function loop(now) {
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+
+  const panSpeed = (440 * dt) / renderer.zoom;
+  if (keysDown.has("w") || keysDown.has("arrowup")) renderer.camY -= panSpeed;
+  if (keysDown.has("s") || keysDown.has("arrowdown")) renderer.camY += panSpeed;
+  if (keysDown.has("a") || keysDown.has("arrowleft")) renderer.camX -= panSpeed;
+  if (keysDown.has("d") || keysDown.has("arrowright")) renderer.camX += panSpeed;
+
+  let validMoves = null;
+  let validTargets = null;
+  if (state.game) {
+    let selectedStateChanged = false;
+    const selId = state.selection && state.selection.unitId;
+    for (const u of state.game.units) {
+      if (u.cd_rem > 0) {
+        const prev = u.cd_rem;
+        u.cd_rem = Math.max(0, u.cd_rem - dt);
+        if (u.id === selId && prev > 0.05 && u.cd_rem <= 0.05) {
+          selectedStateChanged = true;
+        }
+      }
+      if (u.ab_rem > 0) {
+        const prevAb = u.ab_rem;
+        u.ab_rem = Math.max(0, u.ab_rem - dt);
+        if (u.id === selId && prevAb > 0.05 && u.ab_rem <= 0.05) {
+          selectedStateChanged = true;
+        }
+      }
+    }
+
+    inspectorTimerAccum += dt;
+    if (
+      selectedStateChanged ||
+      (selId && inspectorTimerAccum >= 0.25 && state.selection?.mode === "unit")
+    ) {
+      inspectorTimerAccum = 0;
+      renderBottomInspector();
+    }
+
+    if (state.selection && state.selection.mode === "unit" && state.selection.unitId) {
+      const selU = state.game.units.find((u) => u.id === state.selection.unitId);
+      if (selU) {
+        validMoves = computeValidMovesClient(selU);
+        validTargets = computeValidTargetsClient(selU);
+      }
+    }
+  }
+
+  renderer.render(dt, state.game, state.selection, validMoves, validTargets);
+  requestAnimationFrame(loop);
+}
+
+connectWS();
+requestAnimationFrame(loop);

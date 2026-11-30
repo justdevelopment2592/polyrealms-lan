@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>PolyRealms LAN — Real-Time Isometric Strategy</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Fullscreen Isometric Canvas -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- ==================================================================
+         ZONE 1: COMPACT TOP-LEFT ECONOMY & SAVE BAR (IN-GAME)
+         ================================================================== -->
+    <header id="topHud" class="pixel-panel hidden">
+      <div id="myTribeBadge" class="tribe-pill">
+        <span class="dot" id="myColorDot"></span>
+        <span id="myTribeLabel">Solaris</span>
+      </div>
+
+      <div class="stat-box stars-box" title="Stars & Real-Time Income Cycle">
+        <div class="stat-main">
+          <span class="star-icon">★</span>
+          <span id="hudStars">5</span>
+          <span class="income-tag" id="hudIncome">+2</span>
+        </div>
+        <div class="cycle-bar">
+          <div class="cycle-fill" id="incomeBarFill"></div>
+        </div>
+      </div>
+
+      <div class="stat-box mode-chip" id="hudModeChip">Match #1 • PvP</div>
+
+      <button id="btnReturnLobbyTop" class="hud-btn save-lobby-btn" type="button" title="Pause/Save Match in Continue Mode & Return to Main Lobby">
+        ⏸️ <span class="btn-text">Save &amp; Lobby</span>
+      </button>
+    </header>
+
+    <!-- ==================================================================
+         ZONE 2: SEPARATE DEDICATED SCORE SECTION (TOP-RIGHT, IN-GAME)
+         ================================================================== -->
+    <section id="scoreSection" class="score-section pixel-panel hidden">
+      <button id="btnToggleScoreExpand" class="score-summary-bar" type="button" title="Toggle Full Live Leaderboard">
+        <span class="score-trophy">🏆</span>
+        <span id="hudMyRank" class="score-rank-tag">#1</span>
+        <span id="hudScore" class="score-points">525</span>
+        <span class="score-pts-lbl">PTS</span>
+        <span id="cycleCounter" class="subtle-badge">Cycle 1</span>
+        <span id="scoreCaret" class="score-caret">▾</span>
+      </button>
+
+      <div id="scoreExpandedBody" class="score-expanded-body">
+        <div id="leaderboardList" class="leaderboard-list"></div>
+        <div class="score-footer-row">
+          <button id="btnCopyLanHud" class="lan-chip" type="button" title="Copy LAN Join URL">
+            📡 <span id="hudLanUrl">http://127.0.0.1:8000</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================================
+         ZONE 3: DEDICATED BOTTOM SCREEN SECTION (INSPECTOR + COMMAND DOCK)
+         ================================================================== -->
+    <div id="bottomDock" class="bottom-dock hidden">
+      <!-- Contextual Unit / Hero / City / Terrain Action Bar -->
+      <section id="bottomInspector" class="bottom-inspector hidden">
+        <div id="inspectorContent" class="inspector-inner pixel-panel"></div>
+      </section>
+
+      <!-- Spacious Touch-Friendly Command Bar -->
+      <nav id="bottomCommandBar" class="bottom-command-bar pixel-panel" aria-label="Battle Commands">
+        <button id="btnTechTree" class="dock-btn primary-dock-btn" type="button" title="Open Technology Tree (T)">
+          <span class="dock-icon">🔬</span>
+          <span class="dock-label">Techs</span>
+          <span class="kbd">T</span>
+        </button>
+
+        <button id="btnHeroesModal" class="dock-btn hero-dock-btn" type="button" title="Summon & Inspect Realm Heroes (H)">
+          <span class="dock-icon">🦸</span>
+          <span class="dock-label">Heroes</span>
+          <span id="heroCountBadge" class="dock-mini-badge">0/4</span>
+        </button>
+
+        <button id="btnCenterHome" class="dock-btn" type="button" title="Center Camera on Capital (C)">
+          <span class="dock-icon">🏰</span>
+          <span class="dock-label">Capital</span>
+          <span class="kbd">C</span>
+        </button>
+
+        <div class="dock-zoom-group">
+          <button id="btnZoomOut" class="dock-btn zoom-dock-btn" type="button" title="Zoom Out">−</button>
+          <button id="btnZoomIn" class="dock-btn zoom-dock-btn" type="button" title="Zoom In">+</button>
+        </div>
+      </nav>
+    </div>
+
+    <!-- ==================================================================
+         ZONE 4: LOWER-RIGHT CORNER FEED / CHAT BUTTON & DRAWER
+         ================================================================== -->
+    <div id="mobileDrawerScrim" class="drawer-scrim hidden"></div>
+
+    <aside id="rightSidebar" class="chat-drawer pixel-panel hidden-drawer">
+      <div class="drawer-header">
+        <div class="drawer-tabs">
+          <button id="tabBtnChat" class="drawer-tab active" type="button">
+            💬 <span id="chatHeaderTitle">Lobby Chat</span>
+          </button>
+          <button id="tabBtnLogs" class="drawer-tab hidden" type="button">
+            ⚔️ Logs <span id="battleLogCount" class="tab-count">0</span>
+          </button>
+        </div>
+        <div class="drawer-header-right">
+          <span id="connStatus" class="conn-pill online">Online</span>
+          <button id="btnCloseDrawer" class="mini-hide-btn" type="button" title="Minimize Feed">✕</button>
+        </div>
+      </div>
+
+      <!-- Scoped Player-to-Player Live Chat View -->
+      <div id="chatTabPane" class="drawer-pane">
+        <div id="chatMessages" class="chat-messages"></div>
+        <form id="chatForm" class="chat-form" autocomplete="off">
+          <input
+            id="chatInput"
+            type="text"
+            maxlength="240"
+            placeholder="Message LAN players..."
+          />
+          <button type="submit" class="send-btn">Send</button>
+        </form>
+      </div>
+
+      <!-- Dedicated Battle Logs View -->
+      <div id="logsTabPane" class="drawer-pane hidden">
+        <div id="battleLogMessages" class="battle-log-messages"></div>
+      </div>
+    </aside>
+
+    <!-- Lower-Right Floating Chat / Feed Button -->
+    <button id="btnMobileDrawer" class="chat-corner-fab pixel-btn" type="button" title="Toggle Player Chat & Battle Feed">
+      <span class="fab-icon">💬</span>
+      <span class="fab-label" id="feedBtnLabel">Chat</span>
+      <span id="mobileUnreadBadge" class="unread-badge hidden">0</span>
+    </button>
+
+    <!-- ==================================================================
+         OVERSIZED PIXEL-FRAMED LOBBY OVERLAY
+         ================================================================== -->
+    <div id="lobbyOverlay" class="lobby-backdrop">
+      <div class="lobby-container pixel-frame-gold">
+        <span class="corner-stud tl"></span>
+        <span class="corner-stud tr"></span>
+        <span class="corner-stud bl"></span>
+        <span class="corner-stud br"></span>
+
+        <div class="lobby-hero">
+          <div class="logo-mark">◆</div>
+          <div class="hero-titles">
+            <h1>POLYREALMS <span class="accent-tag">LAN ARENA</span></h1>
+            <p class="subtitle">6 Original Realms • 24 Bespoke Heroes • Strategic Routes &amp; Corner Capitals</p>
+          </div>
+          <button id="btnCopyLanLobby" class="lan-banner-btn" type="button" title="Copy URL for other players on your Wi-Fi/LAN">
+            <span class="lan-label">📡 SHARE LAN JOIN URL</span>
+            <strong id="lobbyLanUrl">http://127.0.0.1:8000</strong>
+            <span class="copy-hint" id="copyHintText">Tap to Copy Link</span>
+          </button>
+        </div>
+
+        <!-- Top-Level Lobby View Switcher: New Battle vs Continue Saved Matches -->
+        <div class="lobby-view-bar">
+          <button id="btnViewNewBattle" type="button" class="lobby-view-tab active">
+            ⚔️ Create / Join New Battle
+          </button>
+          <button id="btnViewSavedMatches" type="button" class="lobby-view-tab">
+            ▶️ Continue Saved Matches <span id="savedGamesCount" class="saved-pill-count">0</span>
+          </button>
+        </div>
+
+        <!-- Quick-Continue Highlight Strip when inside "New Battle" tab and active games exist -->
+        <div id="quickContinueBanner" class="quick-continue-banner hidden">
+          <div class="qc-left">
+            <span class="qc-pulse">⏸️</span>
+            <div>
+              <strong id="qcTitle">You have 1 active battle in Continue Mode!</strong>
+              <p id="qcSub">Resume right where you left off or start another match below.</p>
+            </div>
+          </div>
+          <div class="qc-actions">
+            <button id="btnQuickResumeLatest" type="button" class="continue-btn">▶ Resume Latest Match</button>
+            <button id="btnQuickViewAll" type="button" class="secondary-btn">View All</button>
+          </div>
+        </div>
+
+        <!-- VIEW A: SAVED & ACTIVE BATTLES (CONTINUE MODE) -->
+        <section id="savedGamesSection" class="saved-games-view hidden">
+          <div class="saved-view-header">
+            <div>
+              <h2>▶️ Active &amp; Saved Battles (Continue Mode)</h2>
+              <p class="modal-sub">Matches automatically pause when all players leave to the Lobby and resume the instant you return.</p>
+            </div>
+            <button id="btnBackToNewSetup" type="button" class="secondary-btn">＋ Setup New Match</button>
+          </div>
+          <div id="savedGamesList" class="saved-games-list"></div>
+        </section>
+
+        <!-- VIEW B: NEW BATTLE SETUP -->
+        <div id="newBattleSetupWrap" class="new-battle-wrap">
+          <!-- Battle Mode Selector -->
+          <div class="mode-bar-section">
+            <div class="mode-bar-header">
+              <span class="field-label">CHOOSE GAME MODE</span>
+              <span id="hostControlHint" class="subtle-badge">Host Controls</span>
+            </div>
+            <div class="mode-tabs" id="lobbyModeTabs">
+              <button type="button" class="mode-tab" data-mode="pvp">
+                <span class="mode-tab-icon">⚔️</span>
+                <div class="mode-tab-body">
+                  <strong>Person vs Person</strong>
+                  <span>Pure LAN PvP Duel • No AI</span>
+                </div>
+              </button>
+              <button type="button" class="mode-tab active" data-mode="coop">
+                <span class="mode-tab-icon">🤝</span>
+                <div class="mode-tab-body">
+                  <strong>Co-op Alliance</strong>
+                  <span>LAN Players Team Up vs AI</span>
+                </div>
+              </button>
+              <button type="button" class="mode-tab" data-mode="ffa">
+                <span class="mode-tab-icon">👑</span>
+                <div class="mode-tab-body">
+                  <strong>Free-for-All</strong>
+                  <span>Every Realm for Itself</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="lobby-grid">
+            <!-- Left Column: Commander & Realm Showcase -->
+            <div class="lobby-card pixel-subbox">
+              <div class="card-head-row">
+                <h2>1. Commander &amp; Realm</h2>
+                <span class="pixel-tag">4 Unique Heroes / Realm</span>
+              </div>
+
+              <div class="name-row">
+                <input id="playerNameInput" type="text" maxlength="20" placeholder="Enter Commander Name..." />
+                <button id="btnSaveName" class="secondary-btn" type="button">Save</button>
+              </div>
+
+              <div id="tribeSelectorGrid" class="tribe-grid"></div>
+
+              <div class="ready-row">
+                <button id="btnToggleReady" class="ready-btn" type="button">⚡ Mark Ready for Battle</button>
+              </div>
+            </div>
+
+            <!-- Right Column: LAN Roster, Map Topology & Match Rules -->
+            <div class="lobby-card pixel-subbox">
+              <div class="card-head-row">
+                <h2 id="rosterHeading">2. LAN Roster &amp; Map Topology</h2>
+                <span id="playerCountBadge" class="pixel-tag">1 Connected</span>
+              </div>
+
+              <div id="lobbyPlayersList" class="lobby-players"></div>
+
+              <div id="readyGateBanner" class="ready-gate-banner hidden"></div>
+
+              <div class="divider"></div>
+
+              <!-- PvP Info Callout -->
+              <div id="pvpNoticeBox" class="pvp-callout hidden">
+                <div class="pvp-callout-title">⚔️ PURE PERSON VS PERSON ARENA</div>
+                <p>Computer enemies are disabled. Every connected challenger must click <strong>Mark Ready</strong> before the Host can launch!</p>
+              </div>
+
+              <div class="settings-grid">
+                <select id="selMode" class="hidden">
+                  <option value="pvp">Person vs Person</option>
+                  <option value="coop" selected>Co-op vs AI</option>
+                  <option value="ffa">Free-for-All</option>
+                </select>
+
+                <div class="setting-item full-span">
+                  <label for="selMapShape">Strategic Map Topology</label>
+                  <select id="selMapShape">
+                    <option value="continents" selected>🌍 Continents &amp; Lakes (Corner Capitals)</option>
+                    <option value="cross">✚ Crossroads Crucible (Battles Converge in Center)</option>
+                    <option value="lanes">🛤️ Strategic Canyon Routes (Chasms &amp; Winding Paths)</option>
+                    <option value="hexagon">⬢ Hexagonal Citadel Isle (6-Way Arena)</option>
+                    <option value="twin_bridges">🌉 Twin Bridges Chasm (Tactical Chokepoints)</option>
+                  </select>
+                </div>
+
+                <div class="setting-item">
+                  <label for="selMapSize">World Map Size</label>
+                  <select id="selMapSize">
+                    <option value="small">Small (18×18 — Skirmish)</option>
+                    <option value="medium" selected>Medium (24×24 — Standard)</option>
+                    <option value="large">Large (30×30 — Grand War)</option>
+                    <option value="massive">Massive (36×36 — Epic Odyssey)</option>
+                  </select>
+                </div>
+
+                <div class="setting-item">
+                  <label for="selWin">Victory Condition</label>
+                  <select id="selWin">
+                    <option value="domination">Domination (Capture Cities)</option>
+                    <option value="glory">Glory Race (First to 5,000 Pts)</option>
+                  </select>
+                </div>
+
+                <div class="setting-item" id="aiCountSettingWrap">
+                  <label for="selAiCount">Computer Realms</label>
+                  <select id="selAiCount">
+                    <option value="0" id="optZeroAi">0 AI Realms (Players Only)</option>
+                    <option value="1">1 AI Realm</option>
+                    <option value="2">2 AI Realms</option>
+                    <option value="3" selected>3 AI Realms</option>
+                    <option value="4">4 AI Realms</option>
+                    <option value="5">5 AI Realms</option>
+                  </select>
+                </div>
+
+                <div class="setting-item" id="aiDiffSettingWrap">
+                  <label for="selAiDiff">AI Difficulty</label>
+                  <select id="selAiDiff">
+                    <option value="easy">Easy (Relaxed AI Pacing)</option>
+                    <option value="normal" selected>Normal (Balanced Tactical AI)</option>
+                    <option value="hard">Hard (Aggressive AI + Bonus ★)</option>
+                  </select>
+                </div>
+              </div>
+
+              <button id="btnStartMatch" class="launch-btn" type="button">⚔️ Launch LAN Battle</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================================================================
+         REALM HEROES SUMMON & ABILITIES MODAL (SANCTUM ESTABLISHMENT)
+         ================================================================== -->
+    <div id="heroModal" class="modal-backdrop hidden">
+      <div class="modal-window hero-window pixel-frame-gold">
+        <div class="modal-header">
+          <div>
+            <h2 id="heroModalTitle">🦸 Realm Heroes Pantheon</h2>
+            <p class="modal-sub">Heroes are summoned exclusively at your <strong>🏛️ Hero Sanctum</strong> establishment (never from Cities/Capitals). Stars: <strong id="heroModalStars">0★</strong></p>
+          </div>
+          <button id="btnCloseHeroes" class="close-btn" type="button">✕</button>
+        </div>
+        <div id="heroSanctumNotice" class="sanctum-status-banner hidden"></div>
+        <div id="heroCardsGrid" class="hero-cards-grid"></div>
+      </div>
+    </div>
+
+    <!-- ==================================================================
+         INTERACTIVE CONSTELLATION SKILL TREE MODAL
+         ================================================================== -->
+    <div id="techModal" class="modal-backdrop hidden">
+      <div class="modal-window tech-window pixel-frame-gold">
+        <div class="modal-header skill-tree-header">
+          <div>
+            <h2>✨ Realm Constellation Skill Tree</h2>
+            <p class="modal-sub">Tap any node to inspect or unlock skills. Available Stars: <strong id="techModalStars" style="color:#facc15">0★</strong> • Unlocked: <strong id="techUnlockedCount" style="color:#4ade80">1/18</strong></p>
+          </div>
+          <button id="btnCloseTech" class="close-btn" type="button">✕</button>
+        </div>
+
+        <div id="skillTreeViewport" class="skill-tree-viewport">
+          <div id="skillTreeStage" class="skill-tree-stage">
+            <svg id="skillTreeSvg" class="skill-tree-svg" viewBox="0 0 960 620" preserveAspectRatio="xMidYMid meet"></svg>
+            <div id="skillTreeNodesLayer" class="skill-tree-nodes-layer"></div>
+          </div>
+        </div>
+
+        <div id="skillDetailBar" class="skill-detail-bar pixel-subbox"></div>
+      </div>
+    </div>
+
+    <!-- ==================================================================
+         GAME OVER MODAL
+         ================================================================== -->
+    <div id="victoryModal" class="modal-backdrop hidden">
+      <div class="modal-window victory-window pixel-frame-gold">
+        <div class="victory-crown">🏆</div>
+        <h2 id="victoryTitle">Victory!</h2>
+        <p id="victoryReason" class="victory-reason"></p>
+        <div id="victoryScoreboard" class="victory-scores"></div>
+        <div class="victory-actions">
+          <button id="btnDismissVictory" class="secondary-btn" type="button">Inspect Map</button>
+          <button id="btnVictoryLobby" class="launch-btn" type="button">🏛️ Return to Main Lobby</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toastContainer" class="toast-container"></div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
