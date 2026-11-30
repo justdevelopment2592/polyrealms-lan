@@ -168,17 +168,21 @@
           </button>
         </div>
 
-        <!-- Cloud Room Switcher & Cross-Device Session Save/Restore Strip -->
+        <!-- Multi-Lobby Bar (Local LAN & Web) + Cross-Device Session Save/Restore Strip -->
         <div class="cloud-session-bar">
-          <div id="roomControlCard" class="cloud-bar-item room-control-card hidden">
+          <div id="roomControlCard" class="cloud-bar-item room-control-card">
             <div class="cloud-bar-meta">
-              <span class="cloud-pill">🌐 ROOM <strong id="activeRoomBadge">ARENA1</strong></span>
-              <span class="cloud-hint">Share link or enter same Room Code to play together online</span>
+              <div class="lobby-badge-row">
+                <span class="cloud-pill">🏰 <strong id="activeLobbyNameBadge">Public Arena</strong></span>
+                <span class="room-code-mini">Code: <strong id="activeRoomBadge">ARENA1</strong></span>
+                <span id="activeLobbyLockBadge" class="lock-mini-badge open">🌐 Open</span>
+                <span id="hostCrownBadge" class="host-crown-mini hidden">👑 Host</span>
+              </div>
+              <span id="lobbyPasscodeHint" class="cloud-hint">Create your own Lobby to become Host, or browse/join existing Lobbies</span>
             </div>
             <div class="cloud-bar-controls">
-              <input id="roomCodeInput" type="text" maxlength="10" placeholder="Room Code..." />
-              <button id="btnJoinRoom" type="button" class="secondary-btn compact-bar-btn">Join Room</button>
-              <button id="btnRandomRoom" type="button" class="secondary-btn compact-bar-btn" title="Create a fresh private Room Code">🎲 New</button>
+              <button id="btnOpenCreateLobby" type="button" class="launch-btn compact-create-btn">＋ Create Lobby</button>
+              <button id="btnOpenJoinLobby" type="button" class="secondary-btn compact-bar-btn">🔎 Join / Browse</button>
             </div>
           </div>
 
@@ -424,6 +428,72 @@
           <button id="btnDismissVictory" class="secondary-btn" type="button">Inspect Map</button>
           <button id="btnVictoryLobby" class="launch-btn" type="button">🏛️ Return to Main Lobby</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ==================================================================
+         CREATE LOBBY MODAL (CREATOR IS ALWAYS HOST — LOCAL & WEB)
+         ================================================================== -->
+    <div id="createLobbyModal" class="modal-backdrop hidden">
+      <div class="modal-window lobby-dialog-window pixel-frame-gold">
+        <div class="modal-header">
+          <div>
+            <h2>👑 Create New Lobby</h2>
+            <p class="modal-sub">You will immediately be the <strong>Host</strong> of this Lobby (works on both Local LAN &amp; Online Web).</p>
+          </div>
+          <button id="btnCloseCreateLobby" class="close-btn" type="button">✕</button>
+        </div>
+        <form id="createLobbyForm" class="lobby-dialog-form" autocomplete="off">
+          <label class="dialog-field">
+            <span>LOBBY NAME</span>
+            <input id="createLobbyNameInput" type="text" maxlength="32" placeholder="e.g. Justin's War Room" required />
+          </label>
+          <label class="dialog-field">
+            <span>PASSCODE <small style="color:#94a3b8">(Optional — leave blank for Open Lobby)</small></span>
+            <input id="createLobbyPassInput" type="text" maxlength="24" placeholder="Optional Passcode (e.g. 1234 or dragon)" />
+          </label>
+          <div class="dialog-actions">
+            <button id="btnCancelCreateLobby" type="button" class="secondary-btn">Cancel</button>
+            <button type="submit" class="launch-btn">👑 Create &amp; Host Lobby</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ==================================================================
+         JOIN / BROWSE LOBBIES MODAL (BY LIST, NAME, OR CODE + PASSCODE)
+         ================================================================== -->
+    <div id="joinLobbyModal" class="modal-backdrop hidden">
+      <div class="modal-window lobby-dialog-window pixel-frame-gold">
+        <div class="modal-header">
+          <div>
+            <h2 id="joinLobbyModalTitle">🔎 Browse &amp; Join Lobbies</h2>
+            <p id="joinLobbyModalSub" class="modal-sub">Pick an active Lobby below or enter a Lobby Name / Code &amp; Passcode.</p>
+          </div>
+          <button id="btnCloseJoinLobby" class="close-btn" type="button">✕</button>
+        </div>
+
+        <div class="lobby-browser-section">
+          <div class="field-label" style="margin-bottom:6px">ACTIVE LOBBIES</div>
+          <div id="availableLobbiesList" class="available-lobbies-list"></div>
+        </div>
+
+        <form id="joinLobbyForm" class="lobby-dialog-form" autocomplete="off">
+          <div class="join-inputs-grid">
+            <label class="dialog-field">
+              <span>LOBBY NAME OR CODE</span>
+              <input id="joinLobbyQueryInput" type="text" maxlength="32" placeholder="Lobby Name or Code (e.g. ARENA1)" required />
+            </label>
+            <label class="dialog-field">
+              <span>PASSCODE <small style="color:#94a3b8">(If Locked 🔒)</small></span>
+              <input id="joinLobbyPassInput" type="password" maxlength="24" placeholder="Enter Passcode..." />
+            </label>
+          </div>
+          <div class="dialog-actions">
+            <button id="btnCancelJoinLobby" type="button" class="secondary-btn">Close</button>
+            <button type="submit" class="launch-btn">🚪 Join Lobby</button>
+          </div>
+        </form>
       </div>
     </div>
 

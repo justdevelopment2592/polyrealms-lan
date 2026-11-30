@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.ai import AIController
-from backend.cloud_store import _generate_recovery_code
+from backend.cloud_store import _generate_recovery_code, _generate_room_code
 from backend.data import (
     HARVEST_ACTIONS,
     HEROES,
@@ -103,12 +103,54 @@ class PlayerSession:
     faction_id: str
     name: str
     recovery_code: str = ""
+    room_code: str = "ARENA1"
     tribe_id: str = "solaris"
     ready: bool = False
     is_host: bool = False
     spectator: bool = False
     current_game_id: Optional[str] = None
     ws: Optional[WebSocket] = None
+
+
+def _default_lobby_settings() -> Dict[str, Any]:
+    return {
+        "mode": "coop",  # "pvp", "coop", or "ffa"
+        "win_condition": "domination",  # "domination" or "glory"
+        "map_size": "medium",  # "small", "medium", "large", "massive"
+        "map_shape": "continents",  # "continents", "cross", "hexagon", "lanes", "twin_bridges"
+        "ai_count": 3,
+        "ai_difficulty": "normal",  # "easy", "normal", "hard"
+    }
+
+
+@dataclass
+class LocalLobbyRoom:
+    room_code: str
+    lobby_name: str = "Public Arena"
+    passcode: str = ""
+    creator_faction_id: str = ""
+    settings: Dict[str, Any] = field(default_factory=_default_lobby_settings)
+    chat_history: List[Dict[str, Any]] = field(default_factory=list)
+
+    def add_chat_message(
+        self,
+        sender: str,
+        text: str,
+        color: str = "#94a3b8",
+        tribe_name: str = "",
+    ) -> Dict[str, Any]:
+        msg = {
+            "id": uuid.uuid4().hex[:10],
+            "sender": sender[:24],
+            "text": text.strip()[:240],
+            "color": color,
+            "tribe": tribe_name,
+            "ts": time.strftime("%H:%M:%S"),
+        }
+        self.chat_history.append(msg)
+        if len(self.chat_history) > 100:
+            self.chat_history = self.chat_history[-100:]
+        return msg
 
 
 @dataclass
@@ -124,6 +166,7 @@ class MatchInstance:
     creator_faction_id: str
     engine: GameEngine
     ai: AIController
+    room_code: str = "ARENA1"
     battle_logs: List[Dict[str, Any]] = field(default_factory=list)
     chat_history: List[Dict[str, Any]] = field(default_factory=list)
     last_push: float = 0.0
@@ -163,20 +206,33 @@ class MatchInstance:
 class LANGameServer:
     def __init__(self) -> None:
         self.sessions: Dict[str, PlayerSession] = {}  # token -> session
-        self.settings: Dict[str, Any] = {
-            "mode": "coop",  # "pvp", "coop", or "ffa"
-            "win_condition": "domination",  # "domination" or "glory"
-            "map_size": "medium",  # "small", "medium", "large", "massive"
-            "map_shape": "continents",  # "continents", "cross", "hexagon", "lanes", "twin_bridges"
-            "ai_count": 3,
-            "ai_difficulty": "normal",  # "easy", "normal", "hard"
+        self.rooms: Dict[str, LocalLobbyRoom] = {
+            "ARENA1": LocalLobbyRoom(room_code="ARENA1", lobby_name="Public Arena")
         }
         self.games: Dict[str, MatchInstance] = {}
         self.match_seq: int = 0
-        self.chat_history: List[Dict[str, Any]] = []
         self.port: int = 8000
         self.lock = asyncio.Lock()
         self._loop_task: Optional[asyncio.Task] = None
+
+    def get_or_create_room(
+        self, room_code: str = "ARENA1", lobby_name: Optional[str] = None
+    ) -> LocalLobbyRoom:
+        rc = (room_code or "ARENA1").strip().upper()[:10] or "ARENA1"
+        if rc not in self.rooms:
+            self.rooms[rc] = LocalLobbyRoom(
+                room_code=rc,
+                lobby_name=(lobby_name or ("Public Arena" if rc == "ARENA1" else f"Lobby {rc}"))[:32],
+            )
+        return self.rooms[rc]
+
+    @property
+    def settings(self) -> Dict[str, Any]:
+        return self.get_or_create_room("ARENA1").settings
+
+    @property
+    def chat_history(self) -> List[Dict[str, Any]]:
+        return self.get_or_create_room("ARENA1").chat_history
 
     @property
     def engine(self) -> Optional[GameEngine]:
@@ -186,8 +242,11 @@ class LANGameServer:
         last_gid = next(reversed(self.games))
         return self.games[last_gid].engine
 
-    def lan_url(self) -> str:
-        return f"http://{detect_lan_ip()}:{self.port}"
+    def lan_url(self, room_code: str = "ARENA1") -> str:
+        base = f"http://{detect_lan_ip()}:{self.port}"
+        if room_code and room_code != "ARENA1":
+            return f"{base}/?room={room_code}"
+        return base
 
     def add_chat_message(
         self,
@@ -195,20 +254,11 @@ class LANGameServer:
         text: str,
         color: str = "#94a3b8",
         tribe_name: str = "",
+        room_code: str = "ARENA1",
     ) -> Dict[str, Any]:
-        clean = text.strip()[:240]
-        msg = {
-            "id": uuid.uuid4().hex[:10],
-            "sender": sender[:24],
-            "text": clean,
-            "color": color,
-            "tribe": tribe_name,
-            "ts": time.strftime("%H:%M:%S"),
-        }
-        self.chat_history.append(msg)
-        if len(self.chat_history) > 100:
-            self.chat_history = self.chat_history[-100:]
-        return msg
+        return self.get_or_create_room(room_code).add_chat_message(
+            sender=sender, text=text, color=color, tribe_name=tribe_name
+        )
 
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
         dead: List[str] = []
@@ -221,10 +271,16 @@ class LANGameServer:
         for token in dead:
             await self.handle_disconnect(token)
 
-    async def broadcast_to_lobby(self, payload: Dict[str, Any]) -> None:
+    async def broadcast_to_lobby(
+        self, payload: Dict[str, Any], room_code: str = "ARENA1"
+    ) -> None:
         dead: List[str] = []
         for token, sess in list(self.sessions.items()):
-            if sess.ws is not None and sess.current_game_id is None:
+            if (
+                sess.ws is not None
+                and sess.current_game_id is None
+                and sess.room_code == room_code
+            ):
                 try:
                     await sess.ws.send_json(payload)
                 except Exception:
@@ -253,6 +309,8 @@ class LANGameServer:
     def _serialize_saved_games_for(self, viewer: PlayerSession) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for gid, match in reversed(list(self.games.items())):
+            if match.room_code != viewer.room_code:
+                continue
             eng = match.engine
             active_inside = len(self._active_players_in_game(gid))
             my_fac = eng.factions.get(viewer.faction_id)
@@ -293,11 +351,33 @@ class LANGameServer:
             )
         return out
 
+    def _serialize_available_lobbies(self, viewer_fid: str) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for rc, room in self.rooms.items():
+            active_p = [
+                s for s in self.sessions.values() if s.ws is not None and s.room_code == rc
+            ]
+            if rc != "ARENA1" and room.creator_faction_id != viewer_fid and not active_p:
+                continue
+            host_p = next((s for s in active_p if s.is_host), None)
+            out.append(
+                {
+                    "room_code": rc,
+                    "lobby_name": room.lobby_name,
+                    "has_passcode": bool(room.passcode),
+                    "player_count": len(active_p),
+                    "host_name": host_p.name if host_p else "Host Offline",
+                    "mode": room.settings.get("mode", "coop"),
+                    "is_creator": room.creator_faction_id == viewer_fid,
+                }
+            )
+        return out
+
     def get_lobby_payload_for(self, viewer: PlayerSession) -> Dict[str, Any]:
-        # Show connected players and whether they are in Lobby or inside an active Match
+        room = self.get_or_create_room(viewer.room_code)
         players_list = []
         for s in self.sessions.values():
-            if s.ws is None:
+            if s.ws is None or s.room_code != viewer.room_code:
                 continue
             in_match_num = None
             if s.current_game_id and s.current_game_id in self.games:
@@ -318,13 +398,18 @@ class LANGameServer:
             )
         return {
             "type": "lobby_state",
-            "room_code": "LAN",
+            "room_code": room.room_code,
+            "lobby_name": room.lobby_name,
+            "has_passcode": bool(room.passcode),
+            "passcode": room.passcode if viewer.is_host else "",
+            "creator_faction_id": room.creator_faction_id,
             "in_game": viewer.current_game_id is not None and viewer.current_game_id in self.games,
             "current_game_id": viewer.current_game_id,
-            "lan_url": self.lan_url(),
-            "settings": self.settings,
+            "lan_url": self.lan_url(room.room_code),
+            "settings": room.settings,
             "players": players_list,
             "saved_games": self._serialize_saved_games_for(viewer),
+            "available_lobbies": self._serialize_available_lobbies(viewer.faction_id),
         }
 
     async def broadcast_lobby(self) -> None:
@@ -379,21 +464,78 @@ class LANGameServer:
             await self.handle_disconnect(token)
 
     def _ensure_host_assigned(self) -> None:
-        # Prefer assigning Lobby Host to a connected player currently in the Lobby
-        lobby_humans = [
-            s
-            for s in self.sessions.values()
-            if s.ws is not None and s.current_game_id is None
-        ]
-        all_connected = [s for s in self.sessions.values() if s.ws is not None]
+        # Enforce Creator-is-Host per lobby room, falling back cleanly if creator is away
+        for rc, room in self.rooms.items():
+            all_room = [
+                s for s in self.sessions.values() if s.ws is not None and s.room_code == rc
+            ]
+            if not all_room:
+                continue
+            lobby_room = [s for s in all_room if s.current_game_id is None]
+            pool = lobby_room if lobby_room else all_room
 
-        pool = lobby_humans if lobby_humans else all_connected
-        if not pool:
-            return
-        if not any(s.is_host for s in pool):
-            for s in self.sessions.values():
-                s.is_host = False
-            pool[0].is_host = True
+            if not room.creator_faction_id:
+                room.creator_faction_id = pool[0].faction_id
+
+            creator_sess = next(
+                (
+                    s
+                    for s in lobby_room
+                    if room.creator_faction_id and s.faction_id == room.creator_faction_id
+                ),
+                None,
+            ) or next(
+                (
+                    s
+                    for s in all_room
+                    if room.creator_faction_id and s.faction_id == room.creator_faction_id
+                ),
+                None,
+            )
+
+            if creator_sess is not None:
+                for s in all_room:
+                    s.is_host = s.token == creator_sess.token
+            elif not any(s.is_host for s in pool):
+                for s in all_room:
+                    s.is_host = False
+                pool[0].is_host = True
+
+    def create_lobby(
+        self, creator: PlayerSession, raw_name: str, raw_passcode: str
+    ) -> LocalLobbyRoom:
+        lobby_name = raw_name.strip()[:32] or f"{creator.name}'s Lobby"
+        passcode = raw_passcode.strip()[:24]
+        new_rc = _generate_room_code()
+        while new_rc in self.rooms:
+            new_rc = _generate_room_code()
+
+        new_room = LocalLobbyRoom(
+            room_code=new_rc,
+            lobby_name=lobby_name,
+            passcode=passcode,
+            creator_faction_id=creator.faction_id,
+        )
+        self.rooms[new_rc] = new_room
+        creator.room_code = new_rc
+        creator.current_game_id = None
+        creator.spectator = False
+        creator.ready = False
+        creator.is_host = True
+        self._ensure_host_assigned()
+        return new_room
+
+    def find_room_by_name_or_code(self, query_str: str) -> Optional[LocalLobbyRoom]:
+        q = query_str.strip()
+        if not q:
+            return None
+        if q.upper() in self.rooms:
+            return self.rooms[q.upper()]
+        q_low = q.lower()
+        for r in self.rooms.values():
+            if r.lobby_name.strip().lower() == q_low:
+                return r
+        return None
 
     async def register_or_reconnect(
         self, ws: WebSocket, token: Optional[str], requested_name: Optional[str]
@@ -497,21 +639,26 @@ class LANGameServer:
         if not requester.is_host:
             return False, "Only the Lobby Host can launch a new match."
 
-        # Gather connected players currently waiting in the Main Lobby
+        room = self.get_or_create_room(requester.room_code)
+        room_settings = room.settings
+
+        # Gather connected players currently waiting in THIS Lobby
         lobby_players = [
             s
             for s in self.sessions.values()
-            if s.ws is not None and s.current_game_id is None
+            if s.ws is not None
+            and s.current_game_id is None
+            and s.room_code == requester.room_code
         ]
         if not lobby_players:
             return False, "No players in the Lobby."
 
-        mode = self.settings["mode"]
-        effective_ai = 0 if mode == "pvp" else int(self.settings["ai_count"])
+        mode = room_settings["mode"]
+        effective_ai = 0 if mode == "pvp" else int(room_settings["ai_count"])
         if effective_ai == 0 and len(lobby_players) < 2:
             return (
                 False,
-                "Person vs Person requires at least 2 players in the Lobby! Invite a LAN friend or choose Co-op / FFA with AI.",
+                "Person vs Person requires at least 2 players in the Lobby! Invite a friend or choose Co-op / FFA with AI.",
             )
 
         # Require every non-host player in the Lobby to click Mark Ready!
@@ -545,15 +692,15 @@ class LANGameServer:
             }
             for s in lobby_players
         ]
-        map_shape = self.settings.get("map_shape", "continents")
+        map_shape = room_settings.get("map_shape", "continents")
         eng = GameEngine(
             players_config=players_cfg,
-            map_size_key=self.settings["map_size"],
+            map_size_key=room_settings["map_size"],
             map_shape=map_shape,
             mode=mode,
-            win_condition=self.settings["win_condition"],
+            win_condition=room_settings["win_condition"],
             ai_count=effective_ai,
-            ai_difficulty=self.settings["ai_difficulty"],
+            ai_difficulty=room_settings["ai_difficulty"],
         )
         ai = AIController(eng)
 
@@ -561,19 +708,20 @@ class LANGameServer:
             id=game_id,
             number=match_num,
             mode=mode,
-            map_size=self.settings["map_size"],
+            map_size=room_settings["map_size"],
             map_shape=map_shape,
-            win_condition=self.settings["win_condition"],
+            win_condition=room_settings["win_condition"],
             ai_count=effective_ai,
             created_at=time.strftime("%H:%M"),
             creator_faction_id=requester.faction_id,
             engine=eng,
             ai=ai,
+            room_code=requester.room_code,
             last_push=time.monotonic(),
         )
 
         if mode == "pvp":
-            mode_label = "Person vs Person (LAN Duel — No AI)"
+            mode_label = "Person vs Person (Duel — No AI)"
         elif mode == "coop":
             mode_label = f"Co-op Alliance vs {effective_ai} AI"
         else:
@@ -581,7 +729,7 @@ class LANGameServer:
 
         shape_label = MAP_SHAPES.get(map_shape, {}).get("name", map_shape)
         start_entry = match.add_battle_log(
-            f"🌍 Match #{match_num} started! {mode_label} • {shape_label} ({self.settings['map_size'].capitalize()})."
+            f"🌍 Match #{match_num} started in {room.lobby_name}! {mode_label} • {shape_label} ({room_settings['map_size'].capitalize()})."
         )
         self.games[game_id] = match
 
@@ -620,12 +768,13 @@ class LANGameServer:
                 eng.factions[session.faction_id].connected = False
 
         self._ensure_host_assigned()
+        room = self.get_or_create_room(session.room_code)
         if session.ws is not None:
             await session.ws.send_json(
                 {
                     "type": "chat_reset",
-                    "scope": "Lobby Chat",
-                    "messages": self.chat_history,
+                    "scope": f"{room.lobby_name} Chat",
+                    "messages": room.chat_history,
                 }
             )
         await self.broadcast_lobby()
@@ -687,12 +836,13 @@ class LANGameServer:
         self._ensure_host_assigned()
         for s in moved_sessions:
             if s.ws is not None:
+                s_room = self.get_or_create_room(s.room_code)
                 try:
                     await s.ws.send_json(
                         {
                             "type": "chat_reset",
-                            "scope": "Lobby Chat",
-                            "messages": self.chat_history,
+                            "scope": f"{s_room.lobby_name} Chat",
+                            "messages": s_room.chat_history,
                         }
                     )
                 except Exception:
@@ -796,26 +946,53 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     token_param = ws.query_params.get("token")
     name_param = ws.query_params.get("name")
+    room_param = (ws.query_params.get("room") or "").strip().upper()[:10]
+    pass_param = (ws.query_params.get("passcode") or "").strip()
 
     session = await game_server.register_or_reconnect(ws, token_param, name_param)
+    pending_passcode_prompt: Optional[Dict[str, Any]] = None
+
+    if room_param and room_param != session.room_code:
+        async with game_server.lock:
+            target_r = game_server.rooms.get(room_param)
+            if target_r:
+                if (
+                    target_r.passcode
+                    and session.faction_id != target_r.creator_faction_id
+                    and pass_param != target_r.passcode
+                ):
+                    pending_passcode_prompt = {
+                        "type": "passcode_required",
+                        "room_code": target_r.room_code,
+                        "lobby_name": target_r.lobby_name,
+                        "text": f"🔒 '{target_r.lobby_name}' requires a passcode.",
+                    }
+                else:
+                    session.room_code = target_r.room_code
+                    session.current_game_id = None
+                    session.ready = False
+                    game_server._ensure_host_assigned()
+
+    cur_room = game_server.get_or_create_room(session.room_code)
     active_match = (
         game_server.games.get(session.current_game_id)
         if session.current_game_id
         else None
     )
 
-    await ws.send_json(
-        {
+    def _make_welcome(sess: PlayerSession, act_m: Optional[MatchInstance]) -> Dict[str, Any]:
+        rm = game_server.get_or_create_room(sess.room_code)
+        return {
             "type": "welcome",
-            "token": session.token,
-            "faction_id": session.faction_id,
-            "recovery_code": session.recovery_code,
-            "room_code": "LAN",
-            "name": session.name,
-            "tribe_id": session.tribe_id,
-            "is_host": session.is_host,
-            "spectator": session.spectator,
-            "lan_url": game_server.lan_url(),
+            "token": sess.token,
+            "faction_id": sess.faction_id,
+            "recovery_code": sess.recovery_code,
+            "room_code": rm.room_code,
+            "name": sess.name,
+            "tribe_id": sess.tribe_id,
+            "is_host": sess.is_host,
+            "spectator": sess.spectator,
+            "lan_url": game_server.lan_url(rm.room_code),
             "catalog": {
                 "tribes": TRIBES,
                 "heroes": HEROES,
@@ -827,14 +1004,17 @@ async def websocket_endpoint(ws: WebSocket):
                 "map_shapes": MAP_SHAPES,
             },
             "chat_scope": (
-                f"Match #{active_match.number} Chat" if active_match else "Lobby Chat"
+                f"Match #{act_m.number} Chat" if act_m else f"{rm.lobby_name} Chat"
             ),
             "chat_history": (
-                active_match.chat_history if active_match else game_server.chat_history
+                act_m.chat_history if act_m else rm.chat_history
             ),
-            "battle_logs": active_match.battle_logs if active_match else [],
+            "battle_logs": act_m.battle_logs if act_m else [],
         }
-    )
+
+    await ws.send_json(_make_welcome(session, active_match))
+    if pending_passcode_prompt:
+        await ws.send_json(pending_passcode_prompt)
 
     await game_server.broadcast_lobby()
     if active_match is not None:
@@ -848,7 +1028,69 @@ async def websocket_endpoint(ws: WebSocket):
             async with game_server.lock:
                 game_server._ensure_host_assigned()
 
-                if msg_type == "restore_session":
+                if msg_type == "create_lobby":
+                    raw_name = str(data.get("lobby_name") or "")
+                    raw_pass = str(data.get("passcode") or "")
+                    new_rm = game_server.create_lobby(session, raw_name, raw_pass)
+                    lock_tag = " (🔒 Passcode Set)" if new_rm.passcode else " (🌐 Open)"
+                    await ws.send_json(_make_welcome(session, None))
+                    await ws.send_json(
+                        {
+                            "type": "toast",
+                            "level": "info",
+                            "text": f"👑 Created '{new_rm.lobby_name}'{lock_tag} — you are the Host!",
+                        }
+                    )
+                    await game_server.broadcast_lobby()
+
+                elif msg_type == "join_lobby":
+                    q_str = str(data.get("query") or data.get("room_code") or "").strip()
+                    p_str = str(data.get("passcode") or "").strip()
+                    target_rm = game_server.find_room_by_name_or_code(q_str)
+                    if not target_rm and q_str.upper() == "ARENA1":
+                        target_rm = game_server.get_or_create_room("ARENA1")
+                    if not target_rm:
+                        await ws.send_json(
+                            {
+                                "type": "toast",
+                                "level": "error",
+                                "text": f"Lobby '{q_str}' not found. Check the name/code or click + Create Lobby!",
+                            }
+                        )
+                    elif (
+                        target_rm.passcode
+                        and session.faction_id != target_rm.creator_faction_id
+                        and p_str != target_rm.passcode
+                    ):
+                        await ws.send_json(
+                            {
+                                "type": "passcode_required",
+                                "room_code": target_rm.room_code,
+                                "lobby_name": target_rm.lobby_name,
+                                "text": (
+                                    "Incorrect passcode!"
+                                    if p_str
+                                    else f"🔒 Enter passcode to join '{target_rm.lobby_name}'."
+                                ),
+                            }
+                        )
+                    else:
+                        session.room_code = target_rm.room_code
+                        session.current_game_id = None
+                        session.spectator = False
+                        session.ready = False
+                        game_server._ensure_host_assigned()
+                        await ws.send_json(_make_welcome(session, None))
+                        await ws.send_json(
+                            {
+                                "type": "toast",
+                                "level": "info",
+                                "text": f"Joined '{target_rm.lobby_name}'!",
+                            }
+                        )
+                        await game_server.broadcast_lobby()
+
+                elif msg_type == "restore_session":
                     restored, msg = game_server.restore_by_recovery_code(
                         ws, session, str(data.get("recovery_code", ""))
                     )
@@ -861,38 +1103,8 @@ async def websocket_endpoint(ws: WebSocket):
                             if session.current_game_id
                             else None
                         )
-                        await ws.send_json(
-                            {
-                                "type": "welcome",
-                                "token": session.token,
-                                "faction_id": session.faction_id,
-                                "recovery_code": session.recovery_code,
-                                "room_code": "LAN",
-                                "name": session.name,
-                                "tribe_id": session.tribe_id,
-                                "is_host": session.is_host,
-                                "spectator": session.spectator,
-                                "lan_url": game_server.lan_url(),
-                                "catalog": {
-                                    "tribes": TRIBES,
-                                    "heroes": HEROES,
-                                    "tech_branches": TECH_BRANCHES,
-                                    "techs": TECHS,
-                                    "units": UNITS,
-                                    "harvest_actions": HARVEST_ACTIONS,
-                                    "map_sizes": MAP_SIZES,
-                                    "map_shapes": MAP_SHAPES,
-                                },
-                                "chat_scope": (
-                                    f"Match #{act_m.number} Chat" if act_m else "Lobby Chat"
-                                ),
-                                "chat_history": (
-                                    act_m.chat_history if act_m else game_server.chat_history
-                                ),
-                                "battle_logs": act_m.battle_logs if act_m else [],
-                            }
-                        )
-                        await ws.send_json({"type": "toast", "level": "success", "text": msg})
+                        await ws.send_json(_make_welcome(session, act_m))
+                        await ws.send_json({"type": "toast", "level": "info", "text": msg})
                         await game_server.broadcast_lobby()
                         if act_m is not None:
                             await game_server.broadcast_game_state(act_m.id)
@@ -929,9 +1141,11 @@ async def websocket_endpoint(ws: WebSocket):
                                 text=raw_text,
                                 color=color,
                                 tribe_name=tribe["name"],
+                                room_code=session.room_code,
                             )
                             await game_server.broadcast_to_lobby(
-                                {"type": "chat_message", "message": cmsg}
+                                {"type": "chat_message", "message": cmsg},
+                                room_code=session.room_code,
                             )
 
                 elif msg_type == "update_profile":
@@ -948,32 +1162,30 @@ async def websocket_endpoint(ws: WebSocket):
 
                 elif msg_type == "update_settings":
                     if session.is_host and session.current_game_id is None:
+                        rm_cfg = game_server.get_or_create_room(session.room_code).settings
                         if data.get("mode") in ("pvp", "coop", "ffa"):
-                            game_server.settings["mode"] = data["mode"]
+                            rm_cfg["mode"] = data["mode"]
                         if data.get("win_condition") in ("domination", "glory"):
-                            game_server.settings["win_condition"] = data["win_condition"]
+                            rm_cfg["win_condition"] = data["win_condition"]
                         if data.get("map_size") in MAP_SIZES:
-                            game_server.settings["map_size"] = data["map_size"]
+                            rm_cfg["map_size"] = data["map_size"]
                         if data.get("map_shape") in MAP_SHAPES:
-                            game_server.settings["map_shape"] = data["map_shape"]
+                            rm_cfg["map_shape"] = data["map_shape"]
                         if "ai_count" in data:
                             raw_ai = int(data["ai_count"])
-                            if game_server.settings["mode"] == "pvp":
-                                game_server.settings["ai_count"] = 0
-                            elif game_server.settings["mode"] == "coop":
-                                game_server.settings["ai_count"] = max(1, min(5, raw_ai or 3))
+                            if rm_cfg["mode"] == "pvp":
+                                rm_cfg["ai_count"] = 0
+                            elif rm_cfg["mode"] == "coop":
+                                rm_cfg["ai_count"] = max(1, min(5, raw_ai or 3))
                             else:
-                                game_server.settings["ai_count"] = max(0, min(5, raw_ai))
-                        elif game_server.settings["mode"] == "pvp":
-                            game_server.settings["ai_count"] = 0
-                        elif (
-                            game_server.settings["mode"] == "coop"
-                            and game_server.settings["ai_count"] == 0
-                        ):
-                            game_server.settings["ai_count"] = 3
+                                rm_cfg["ai_count"] = max(0, min(5, raw_ai))
+                        elif rm_cfg["mode"] == "pvp":
+                            rm_cfg["ai_count"] = 0
+                        elif rm_cfg["mode"] == "coop" and rm_cfg["ai_count"] == 0:
+                            rm_cfg["ai_count"] = 3
 
                         if data.get("ai_difficulty") in ("easy", "normal", "hard"):
-                            game_server.settings["ai_difficulty"] = data["ai_difficulty"]
+                            rm_cfg["ai_difficulty"] = data["ai_difficulty"]
                         await game_server.broadcast_lobby()
 
                 elif msg_type == "start_game":

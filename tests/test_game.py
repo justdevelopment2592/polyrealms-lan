@@ -596,7 +596,91 @@ class PolyRealmsTests(unittest.TestCase):
             resumed_ev = next(e for e in cont_res["events"] if e["type"] == "game_state")
             self.assertEqual(resumed_ev["game_id"], game_id)
 
+            # 6. Second user creates a Named + Passcode-Protected Web Lobby -> Creator MUST be Host!
+            c2 = await post_json("/api/online/connect", {"room_code": room_code, "name": "GuestTwo"})
+            tok2 = next(e for e in c2["events"] if e["type"] == "welcome")["token"]
+            w2_initial = next(e for e in c2["events"] if e["type"] == "welcome")
+            self.assertFalse(w2_initial["is_host"])
+
+            created = await post_json(
+                "/api/online/send",
+                {
+                    "token": tok2,
+                    "room_code": room_code,
+                    "payload": {
+                        "type": "create_lobby",
+                        "lobby_name": "Dragon Sanctum",
+                        "passcode": "secret77",
+                    },
+                },
+            )
+            c_welcome = next(e for e in created["events"] if e["type"] == "welcome")
+            c_lobby = next(e for e in created["events"] if e["type"] == "lobby_state")
+            self.assertTrue(c_welcome["is_host"])
+            self.assertEqual(c_lobby["lobby_name"], "Dragon Sanctum")
+            self.assertTrue(c_lobby["has_passcode"])
+            self.assertEqual(c_lobby["passcode"], "secret77")
+
+            # 7. First user tries joining "Dragon Sanctum" without passcode -> blocked with passcode_required!
+            denied = await post_json(
+                "/api/online/send",
+                {
+                    "token": token,
+                    "room_code": room_code,
+                    "payload": {"type": "join_lobby", "query": "Dragon Sanctum", "passcode": ""},
+                },
+            )
+            self.assertFalse(denied["ok"])
+            self.assertTrue(any(e["type"] == "passcode_required" for e in denied["events"]))
+
+            # 8. First user joins "Dragon Sanctum" WITH right passcode -> enters as Guest, Creator stays Host!
+            joined = await post_json(
+                "/api/online/send",
+                {
+                    "token": token,
+                    "room_code": room_code,
+                    "payload": {
+                        "type": "join_lobby",
+                        "query": "Dragon Sanctum",
+                        "passcode": "secret77",
+                    },
+                },
+            )
+            self.assertTrue(joined["ok"])
+            j_lobby = next(e for e in joined["events"] if e["type"] == "lobby_state")
+            self.assertEqual(j_lobby["lobby_name"], "Dragon Sanctum")
+            host_p = next(p for p in j_lobby["players"] if p["is_host"])
+            self.assertEqual(host_p["name"], "GuestTwo")
+
         asyncio.run(run_online_flow())
+
+    def test_local_create_lobby_creator_is_host_and_passcode(self) -> None:
+        async def run_local_lobbies() -> None:
+            srv = LANGameServer()
+            ws1, ws2 = FakeWebSocket(), FakeWebSocket()
+            s1 = await srv.register_or_reconnect(ws1, "lan_u1", "HostOne")
+            s2 = await srv.register_or_reconnect(ws2, "lan_u2", "CreatorTwo")
+            self.assertTrue(s1.is_host)
+            self.assertFalse(s2.is_host)
+
+            # Player 2 creates a named passcode-protected local lobby -> Player 2 becomes Host!
+            rm = srv.create_lobby(s2, "Obsidian Citadel", "4321")
+            self.assertTrue(s2.is_host)
+            self.assertTrue(s1.is_host)  # s1 remains Host of ARENA1
+            self.assertEqual(rm.lobby_name, "Obsidian Citadel")
+            self.assertEqual(rm.passcode, "4321")
+
+            found = srv.find_room_by_name_or_code("obsidian citadel")
+            self.assertIsNotNone(found)
+            self.assertEqual(found.room_code, rm.room_code)
+
+            # Player 1 joins Player 2's lobby -> Player 2 (the creator) MUST stay Host!
+            s1.room_code = rm.room_code
+            srv._ensure_host_assigned()
+            self.assertTrue(s2.is_host)
+            self.assertFalse(s1.is_host)
+
+        asyncio.run(run_local_lobbies())
 
 
 if __name__ == "__main__":

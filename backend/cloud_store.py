@@ -24,6 +24,11 @@ def _generate_recovery_code() -> str:
     return "PR-" + "".join(random.choice(alphabet) for _ in range(6))
 
 
+def _generate_room_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(random.choice(alphabet) for _ in range(6))
+
+
 class CloudStore:
     def __init__(self, local_file: Optional[str] = None) -> None:
         self.supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
@@ -182,34 +187,124 @@ class CloudStore:
         return row
 
     # ------------------------------------------------------------------
-    # Online Rooms
+    # Online Rooms / Lobbies (Lobby Name, Passcode & Creator Ownership)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _hydrate_room_meta(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not row:
+            return None
+        out = dict(row)
+        settings = dict(out.get("settings") or {})
+        out["lobby_name"] = (
+            out.get("lobby_name")
+            or settings.get("lobby_name")
+            or f"Lobby {out.get('room_code', 'ARENA1')}"
+        )
+        out["passcode"] = str(
+            out.get("passcode")
+            if out.get("passcode") is not None
+            else settings.get("passcode", "")
+        )
+        out["creator_faction_id"] = str(
+            out.get("creator_faction_id")
+            or settings.get("creator_faction_id")
+            or ""
+        )
+        return out
+
     def get_room(self, room_code: str) -> Optional[Dict[str, Any]]:
         code = room_code.strip().upper()
         if self.is_supabase_configured:
             q = f"room_code=eq.{urllib.parse.quote(code)}&limit=1"
             rows = self._rest_request("GET", "polyrealms_rooms", q)
-            return rows[0] if rows else None
-        return self._mem["rooms"].get(code)
+            return self._hydrate_room_meta(rows[0]) if rows else None
+        return self._hydrate_room_meta(self._mem["rooms"].get(code))
+
+    def list_rooms(self, limit: int = 25) -> List[Dict[str, Any]]:
+        if self.is_supabase_configured:
+            q = f"order=updated_at.desc&limit={int(limit)}"
+            rows = self._rest_request("GET", "polyrealms_rooms", q) or []
+            return [self._hydrate_room_meta(r) for r in rows if r]
+        rooms = [self._hydrate_room_meta(r) for r in self._mem["rooms"].values() if r]
+        rooms.sort(key=lambda r: r.get("updated_at", ""), reverse=True)
+        return rooms[:limit]
+
+    def find_room_by_name_or_code(self, query_str: str) -> Optional[Dict[str, Any]]:
+        raw = query_str.strip()
+        if not raw:
+            return None
+        by_code = self.get_room(raw.upper())
+        if by_code:
+            return by_code
+        lower_q = raw.lower()
+        for r in self.list_rooms(limit=40):
+            if str(r.get("lobby_name", "")).strip().lower() == lower_q:
+                return r
+        return None
 
     def upsert_room(self, room_dict: Dict[str, Any]) -> Dict[str, Any]:
         row = dict(room_dict)
         row["room_code"] = row["room_code"].strip().upper()
+        settings = dict(row.get("settings") or {})
+        lobby_name = str(
+            row.get("lobby_name")
+            or settings.get("lobby_name")
+            or f"Lobby {row['room_code']}"
+        ).strip()[:32]
+        passcode = str(
+            row.get("passcode")
+            if row.get("passcode") is not None
+            else settings.get("passcode", "")
+        ).strip()[:24]
+        creator_fid = str(
+            row.get("creator_faction_id")
+            or settings.get("creator_faction_id")
+            or ""
+        ).strip()
+
+        # Mirror metadata in settings JSONB as well so older schemas work seamlessly
+        settings["lobby_name"] = lobby_name
+        settings["passcode"] = passcode
+        settings["creator_faction_id"] = creator_fid
+        row["settings"] = settings
+        row["lobby_name"] = lobby_name
+        row["passcode"] = passcode
+        row["creator_faction_id"] = creator_fid
         row["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         if self.is_supabase_configured:
-            res = self._rest_request(
-                "POST",
-                "polyrealms_rooms",
-                query="on_conflict=room_code",
-                body=row,
-                prefer="resolution=merge-duplicates,return=representation",
-            )
-            return res[0] if isinstance(res, list) and res else row
+            try:
+                res = self._rest_request(
+                    "POST",
+                    "polyrealms_rooms",
+                    query="on_conflict=room_code",
+                    body=row,
+                    prefer="resolution=merge-duplicates,return=representation",
+                )
+                return self._hydrate_room_meta(
+                    res[0] if isinstance(res, list) and res else row
+                )
+            except RuntimeError:
+                # Fallback if user hasn't run the ALTER TABLE columns yet
+                slim_row = {
+                    k: v
+                    for k, v in row.items()
+                    if k not in ("lobby_name", "passcode", "creator_faction_id")
+                }
+                res = self._rest_request(
+                    "POST",
+                    "polyrealms_rooms",
+                    query="on_conflict=room_code",
+                    body=slim_row,
+                    prefer="resolution=merge-duplicates,return=representation",
+                )
+                return self._hydrate_room_meta(
+                    res[0] if isinstance(res, list) and res else row
+                )
 
         self._mem["rooms"][row["room_code"]] = row
         self._save_local()
-        return row
+        return self._hydrate_room_meta(row)
 
     # ------------------------------------------------------------------
     # Saved & Active Matches (Continue Mode Persistence)

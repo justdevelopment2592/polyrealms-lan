@@ -22,15 +22,26 @@ CREATE INDEX IF NOT EXISTS idx_polyrealms_sessions_recovery
 CREATE INDEX IF NOT EXISTS idx_polyrealms_sessions_room
   ON public.polyrealms_sessions (room_code);
 
--- 2. Online Multiplayer Rooms (Settings, Ready States & Scoped Lobby Chat)
+-- 2. Online Multiplayer Lobbies / Rooms (Lobby Name, Passcode, Creator Host & Settings)
 CREATE TABLE IF NOT EXISTS public.polyrealms_rooms (
   room_code TEXT PRIMARY KEY,
+  lobby_name TEXT NOT NULL DEFAULT 'Public Arena',
+  passcode TEXT NOT NULL DEFAULT '',
+  creator_faction_id TEXT NOT NULL DEFAULT '',
   settings JSONB NOT NULL DEFAULT '{}'::jsonb,
   players JSONB NOT NULL DEFAULT '[]'::jsonb,
   chat_history JSONB NOT NULL DEFAULT '[]'::jsonb,
   match_counter INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe migration in case polyrealms_rooms was created before lobby_name / passcode columns
+ALTER TABLE public.polyrealms_rooms ADD COLUMN IF NOT EXISTS lobby_name TEXT NOT NULL DEFAULT 'Public Arena';
+ALTER TABLE public.polyrealms_rooms ADD COLUMN IF NOT EXISTS passcode TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.polyrealms_rooms ADD COLUMN IF NOT EXISTS creator_faction_id TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_polyrealms_rooms_updated
+  ON public.polyrealms_rooms (updated_at DESC);
 
 -- 3. Saved & Active Matches (Continue Mode Snapshots, Match Chat & Battle Logs)
 CREATE TABLE IF NOT EXISTS public.polyrealms_matches (

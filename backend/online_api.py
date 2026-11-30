@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Request
 
 from backend.ai import AIController
-from backend.cloud_store import CloudStore, _generate_recovery_code
+from backend.cloud_store import CloudStore, _generate_recovery_code, _generate_room_code
 from backend.data import (
     HARVEST_ACTIONS,
     HEROES,
@@ -59,12 +59,26 @@ def _share_url_for(req: Request, room_code: str) -> str:
     return f"{proto}://{host}/?room={room_code}"
 
 
-def _ensure_room(store: CloudStore, room_code: str) -> Dict[str, Any]:
+def _ensure_room(
+    store: CloudStore,
+    room_code: str,
+    lobby_name: Optional[str] = None,
+    passcode: str = "",
+    creator_faction_id: str = "",
+) -> Dict[str, Any]:
     room = store.get_room(room_code)
     if not room:
+        default_name = (
+            "Public Arena"
+            if room_code == "ARENA1" and not lobby_name
+            else (lobby_name or f"Lobby {room_code}")
+        )
         room = store.upsert_room(
             {
                 "room_code": room_code,
+                "lobby_name": default_name.strip()[:32],
+                "passcode": passcode.strip()[:24],
+                "creator_faction_id": creator_faction_id,
                 "settings": default_room_settings(),
                 "players": [],
                 "chat_history": [],
@@ -74,10 +88,34 @@ def _ensure_room(store: CloudStore, room_code: str) -> Dict[str, Any]:
     return room
 
 
+def _remove_player_from_room(store: CloudStore, room_code: str, token: str) -> None:
+    if not room_code or not token:
+        return
+    old_room = store.get_room(room_code)
+    if not old_room:
+        return
+    before = old_room.get("players", [])
+    after = [p for p in before if p.get("token") != token]
+    if len(after) != len(before):
+        old_room["players"] = after
+        # Reassign fallback host if needed
+        creator_fid = old_room.get("creator_faction_id") or ""
+        creator_entry = next(
+            (p for p in after if creator_fid and p.get("faction_id") == creator_fid),
+            None,
+        )
+        if creator_entry:
+            for p in after:
+                p["is_host"] = p["token"] == creator_entry["token"]
+        elif after and not any(p.get("is_host") for p in after):
+            after[0]["is_host"] = True
+        store.upsert_room(old_room)
+
+
 def _sync_player_into_room(
     room: Dict[str, Any], sess: Dict[str, Any], now_epoch: float
 ) -> bool:
-    """Update player entry inside room['players'], prune stale entries, and assign Host."""
+    """Update player entry inside room['players'], prune stale entries, and enforce Creator-is-Host."""
     players: List[Dict[str, Any]] = list(room.get("players", []))
     fresh: List[Dict[str, Any]] = [
         p
@@ -109,17 +147,74 @@ def _sync_player_into_room(
             }
         )
 
-    # Ensure exactly one Host (prefer someone currently in the Lobby)
-    lobby_pool = [p for p in fresh if not p.get("current_game_id")]
-    pool = lobby_pool if lobby_pool else fresh
-    if pool and not any(p.get("is_host") for p in pool):
+    # Claim creator_faction_id if this room had no owner yet
+    creator_fid = str(room.get("creator_faction_id") or "").strip()
+    if not creator_fid and fresh:
+        creator_fid = fresh[0]["faction_id"]
+        room["creator_faction_id"] = creator_fid
+
+    # Creator of the lobby is ALWAYS Host when present in this lobby!
+    creator_in_lobby = next(
+        (
+            p
+            for p in fresh
+            if creator_fid
+            and p.get("faction_id") == creator_fid
+            and not p.get("current_game_id")
+        ),
+        None,
+    ) or next(
+        (p for p in fresh if creator_fid and p.get("faction_id") == creator_fid),
+        None,
+    )
+
+    if creator_in_lobby:
         for p in fresh:
-            p["is_host"] = False
-        pool[0]["is_host"] = True
+            p["is_host"] = p["token"] == creator_in_lobby["token"]
+    else:
+        lobby_pool = [p for p in fresh if not p.get("current_game_id")]
+        pool = lobby_pool if lobby_pool else fresh
+        if pool and not any(p.get("is_host") for p in pool):
+            for p in fresh:
+                p["is_host"] = False
+            pool[0]["is_host"] = True
 
     changed = fresh != room.get("players")
     room["players"] = fresh
     return changed
+
+
+def _serialize_available_lobbies(
+    store: CloudStore, viewer_fid: str, now_epoch: float
+) -> List[Dict[str, Any]]:
+    rooms = store.list_rooms(limit=25)
+    out: List[Dict[str, Any]] = []
+    for r in rooms:
+        active_p = [
+            p
+            for p in r.get("players", [])
+            if (now_epoch - float(p.get("last_seen", 0))) <= ACTIVE_PLAYER_TTL
+        ]
+        # Always include ARENA1, rooms created by viewer, or rooms with active players
+        if (
+            r["room_code"] != "ARENA1"
+            and r.get("creator_faction_id") != viewer_fid
+            and not active_p
+        ):
+            continue
+        host_p = next((p for p in active_p if p.get("is_host")), None)
+        out.append(
+            {
+                "room_code": r["room_code"],
+                "lobby_name": r.get("lobby_name") or f"Lobby {r['room_code']}",
+                "has_passcode": bool(r.get("passcode")),
+                "player_count": len(active_p),
+                "host_name": host_p["name"] if host_p else "Host Offline",
+                "mode": (r.get("settings") or {}).get("mode", "coop"),
+                "is_creator": r.get("creator_faction_id") == viewer_fid,
+            }
+        )
+    return out
 
 
 def _build_saved_games_for(
@@ -212,9 +307,16 @@ def _build_lobby_payload(
         )
 
     cur_gid = sess.get("current_game_id")
+    now_epoch = time.time()
+    lobby_name = room.get("lobby_name") or f"Lobby {room['room_code']}"
+    room_passcode = str(room.get("passcode") or "")
     return {
         "type": "lobby_state",
         "room_code": room["room_code"],
+        "lobby_name": lobby_name,
+        "has_passcode": bool(room_passcode),
+        "passcode": room_passcode if is_viewer_host else "",
+        "creator_faction_id": room.get("creator_faction_id") or "",
         "in_game": bool(cur_gid and cur_gid in match_nums),
         "current_game_id": cur_gid,
         "lan_url": share_url,
@@ -222,6 +324,9 @@ def _build_lobby_payload(
         "players": players_out,
         "saved_games": _build_saved_games_for(
             store, room, sess["faction_id"], is_viewer_host
+        ),
+        "available_lobbies": _serialize_available_lobbies(
+            store, sess["faction_id"], now_epoch
         ),
     }
 
@@ -308,6 +413,7 @@ async def online_connect(req: Request, body: Dict[str, Any]):
     rc = clean_room_code(body.get("room_code"))
     token = str(body.get("token") or "").strip()
     req_name = str(body.get("name") or "").strip()[:20]
+    provided_passcode = str(body.get("passcode") or "").strip()
     now_epoch = time.time()
 
     room = _ensure_room(cloud_store, rc)
@@ -330,19 +436,51 @@ async def online_connect(req: Request, body: Dict[str, Any]):
             "recovery_code": _generate_recovery_code(),
             "name": req_name or f"Commander {player_idx}",
             "tribe_id": default_tribe,
-            "room_code": rc,
+            "room_code": "ARENA1",
             "current_game_id": None,
             "spectator": False,
         }
-    else:
-        sess["room_code"] = rc
-        if req_name and not sess.get("current_game_id"):
-            sess["name"] = req_name
-        if sess.get("current_game_id"):
-            m_check = cloud_store.get_match(sess["current_game_id"])
-            if not m_check or m_check.get("room_code") != rc:
-                sess["current_game_id"] = None
-                sess["spectator"] = False
+
+    # Check passcode if joining a locked lobby!
+    room_pass = str(room.get("passcode") or "")
+    already_member = any(p.get("token") == sess["token"] for p in room.get("players", []))
+    is_creator = bool(
+        room.get("creator_faction_id")
+        and sess["faction_id"] == room.get("creator_faction_id")
+    )
+    extra_events: List[Dict[str, Any]] = []
+
+    if room_pass and not is_creator and not already_member and provided_passcode != room_pass:
+        # Place player in safe fallback lobby (their previous unlocked room or ARENA1) and prompt for passcode!
+        extra_events.append(
+            {
+                "type": "passcode_required",
+                "room_code": rc,
+                "lobby_name": room.get("lobby_name") or f"Lobby {rc}",
+                "text": (
+                    "Incorrect lobby passcode!"
+                    if provided_passcode
+                    else f"🔒 '{room.get('lobby_name') or rc}' requires a passcode."
+                ),
+            }
+        )
+        fallback_rc = sess.get("room_code") or "ARENA1"
+        if fallback_rc == rc:
+            fallback_rc = "ARENA1"
+        rc = fallback_rc
+        room = _ensure_room(cloud_store, rc)
+
+    if sess.get("room_code") and sess.get("room_code") != rc:
+        _remove_player_from_room(cloud_store, sess["room_code"], sess["token"])
+
+    sess["room_code"] = rc
+    if req_name and not sess.get("current_game_id"):
+        sess["name"] = req_name
+    if sess.get("current_game_id"):
+        m_check = cloud_store.get_match(sess["current_game_id"])
+        if not m_check or m_check.get("room_code") != rc:
+            sess["current_game_id"] = None
+            sess["spectator"] = False
 
     sess = cloud_store.upsert_session(sess)
     _sync_player_into_room(room, sess, now_epoch)
@@ -396,6 +534,7 @@ async def online_connect(req: Request, body: Dict[str, Any]):
     events: List[Dict[str, Any]] = [
         welcome_msg,
         _build_lobby_payload(cloud_store, room, sess, share_url),
+        *extra_events,
     ]
 
     if active_match:
@@ -480,9 +619,9 @@ async def online_sync(req: Request, body: Dict[str, Any]):
             events.append(
                 {
                     "type": "sync_chat_snapshot",
-                    "scope": f"Match #{m_row.get('number', 1)} Chat",
-                    "messages": m_row.get("chat_history", []),
-                    "logs": m_row.get("battle_logs", []),
+                    "chat_scope": f"Match #{m_row.get('number', 1)} Chat",
+                    "chat_history": m_row.get("chat_history", []),
+                    "battle_logs": m_row.get("battle_logs", []),
                 }
             )
             return {"ok": True, "events": events}
@@ -493,8 +632,8 @@ async def online_sync(req: Request, body: Dict[str, Any]):
     events.append(
         {
             "type": "sync_chat_snapshot",
-            "scope": f"Room {rc} Chat",
-            "messages": room.get("chat_history", []),
+            "chat_scope": f"{room.get('lobby_name') or rc} Chat",
+            "chat_history": room.get("chat_history", []),
         }
     )
     return {"ok": True, "events": events}
@@ -512,6 +651,142 @@ async def online_send(req: Request, body: Dict[str, Any]):
         return await online_connect(req, {"token": token, "room_code": rc})
 
     now_epoch = time.time()
+
+    # 0A. CREATE NEW LOBBY -> CREATOR IS ALWAYS HOST!
+    if msg_type == "create_lobby":
+        raw_name = str(payload.get("lobby_name") or "").strip()[:32]
+        lobby_name = raw_name or f"{sess['name']}'s Lobby"
+        passcode = str(payload.get("passcode") or "").strip()[:24]
+
+        new_rc = _generate_room_code()
+        while cloud_store.get_room(new_rc) is not None:
+            new_rc = _generate_room_code()
+
+        if sess.get("room_code"):
+            _remove_player_from_room(cloud_store, sess["room_code"], sess["token"])
+            cloud_store.broadcast_room_event(sess["room_code"], "room_sync", {"ts": now_epoch})
+
+        sess["room_code"] = new_rc
+        sess["current_game_id"] = None
+        sess["spectator"] = False
+        sess = cloud_store.upsert_session(sess)
+
+        new_room = cloud_store.upsert_room(
+            {
+                "room_code": new_rc,
+                "lobby_name": lobby_name,
+                "passcode": passcode,
+                "creator_faction_id": sess["faction_id"],
+                "settings": default_room_settings(),
+                "players": [],
+                "chat_history": [],
+                "match_counter": 0,
+            }
+        )
+        _sync_player_into_room(new_room, sess, now_epoch)
+        new_room = cloud_store.upsert_room(new_room)
+        new_share = _share_url_for(req, new_rc)
+        lock_note = " (🔒 Passcode Set)" if passcode else " (🌐 Open)"
+
+        return {
+            "ok": True,
+            "events": [
+                {
+                    "type": "welcome",
+                    "token": sess["token"],
+                    "faction_id": sess["faction_id"],
+                    "recovery_code": sess["recovery_code"],
+                    "room_code": new_rc,
+                    "name": sess["name"],
+                    "tribe_id": sess["tribe_id"],
+                    "is_host": True,
+                    "spectator": False,
+                    "lan_url": new_share,
+                    "catalog": {
+                        "tribes": TRIBES,
+                        "heroes": HEROES,
+                        "tech_branches": TECH_BRANCHES,
+                        "techs": TECHS,
+                        "units": UNITS,
+                        "harvest_actions": HARVEST_ACTIONS,
+                        "map_sizes": MAP_SIZES,
+                        "map_shapes": MAP_SHAPES,
+                    },
+                    "chat_scope": f"{lobby_name} Chat",
+                    "chat_history": [],
+                    "battle_logs": [],
+                },
+                _build_lobby_payload(cloud_store, new_room, sess, new_share),
+                {
+                    "type": "toast",
+                    "level": "info",
+                    "text": f"👑 Created '{lobby_name}'{lock_note} — you are the Host!",
+                },
+            ],
+        }
+
+    # 0B. JOIN EXISTING LOBBY BY NAME OR CODE (+ PASSCODE)
+    if msg_type == "join_lobby":
+        query_str = str(payload.get("query") or payload.get("room_code") or "").strip()
+        provided_pass = str(payload.get("passcode") or "").strip()
+        if not query_str:
+            return {"ok": False, "events": [{"type": "toast", "level": "warn", "text": "Enter a Lobby Name or Code to join."}]}
+
+        target = cloud_store.find_room_by_name_or_code(query_str)
+        if not target and query_str.upper() == "ARENA1":
+            target = _ensure_room(cloud_store, "ARENA1")
+        if not target:
+            return {
+                "ok": False,
+                "events": [
+                    {
+                        "type": "toast",
+                        "level": "error",
+                        "text": f"Lobby '{query_str}' not found. Check the name/code or click + Create Lobby!",
+                    }
+                ],
+            }
+
+        target_rc = target["room_code"]
+        target_pass = str(target.get("passcode") or "")
+        is_creator = bool(
+            target.get("creator_faction_id")
+            and sess["faction_id"] == target.get("creator_faction_id")
+        )
+        if target_pass and not is_creator and provided_pass != target_pass:
+            return {
+                "ok": False,
+                "events": [
+                    {
+                        "type": "passcode_required",
+                        "room_code": target_rc,
+                        "lobby_name": target.get("lobby_name") or f"Lobby {target_rc}",
+                        "text": (
+                            "Incorrect passcode!"
+                            if provided_pass
+                            else f"🔒 Enter passcode to join '{target.get('lobby_name') or target_rc}'."
+                        ),
+                    }
+                ],
+            }
+
+        resp = await online_connect(
+            req,
+            {
+                "token": sess["token"],
+                "name": sess["name"],
+                "room_code": target_rc,
+                "passcode": provided_pass,
+            },
+        )
+        resp["events"].append(
+            {
+                "type": "toast",
+                "level": "info",
+                "text": f"Joined '{target.get('lobby_name') or target_rc}'!",
+            }
+        )
+        return resp
     room = _ensure_room(cloud_store, rc)
     _sync_player_into_room(room, sess, now_epoch)
     me_entry = next(

@@ -114,10 +114,24 @@ const elLobbyLanUrl = document.getElementById("lobbyLanUrl");
 const elArenaModeBadge = document.getElementById("arenaModeBadge");
 const elShareUrlLabel = document.getElementById("shareUrlLabel");
 const elRoomControlCard = document.getElementById("roomControlCard");
+const elActiveLobbyNameBadge = document.getElementById("activeLobbyNameBadge");
 const elActiveRoomBadge = document.getElementById("activeRoomBadge");
-const elRoomCodeInput = document.getElementById("roomCodeInput");
-const elBtnJoinRoom = document.getElementById("btnJoinRoom");
-const elBtnRandomRoom = document.getElementById("btnRandomRoom");
+const elActiveLobbyLockBadge = document.getElementById("activeLobbyLockBadge");
+const elHostCrownBadge = document.getElementById("hostCrownBadge");
+const elLobbyPasscodeHint = document.getElementById("lobbyPasscodeHint");
+const elBtnOpenCreateLobby = document.getElementById("btnOpenCreateLobby");
+const elBtnOpenJoinLobby = document.getElementById("btnOpenJoinLobby");
+const elCreateLobbyModal = document.getElementById("createLobbyModal");
+const elCreateLobbyForm = document.getElementById("createLobbyForm");
+const elCreateLobbyNameInput = document.getElementById("createLobbyNameInput");
+const elCreateLobbyPassInput = document.getElementById("createLobbyPassInput");
+const elJoinLobbyModal = document.getElementById("joinLobbyModal");
+const elJoinLobbyModalTitle = document.getElementById("joinLobbyModalTitle");
+const elJoinLobbyModalSub = document.getElementById("joinLobbyModalSub");
+const elAvailableLobbiesList = document.getElementById("availableLobbiesList");
+const elJoinLobbyForm = document.getElementById("joinLobbyForm");
+const elJoinLobbyQueryInput = document.getElementById("joinLobbyQueryInput");
+const elJoinLobbyPassInput = document.getElementById("joinLobbyPassInput");
 const elBtnCopyRecoveryCode = document.getElementById("btnCopyRecoveryCode");
 const elMyRecoveryCodeLabel = document.getElementById("myRecoveryCodeLabel");
 const elRestoreCodeInput = document.getElementById("restoreCodeInput");
@@ -279,6 +293,21 @@ function showToast(text, level = "info") {
 }
 
 // ---------------- Dual Transport: Local LAN WebSocket & Cloud Vercel + Supabase Realtime ----------------
+function syncRoomUrlBar(roomCode) {
+  try {
+    const urlObj = new URL(window.location.href);
+    if (roomCode && roomCode !== "ARENA1") {
+      if (urlObj.searchParams.get("room") !== roomCode) {
+        urlObj.searchParams.set("room", roomCode);
+        window.history.replaceState({}, "", urlObj.toString());
+      }
+    } else if (urlObj.searchParams.has("room")) {
+      urlObj.searchParams.delete("room");
+      window.history.replaceState({}, "", urlObj.toString());
+    }
+  } catch {}
+}
+
 function syncTransportBadges() {
   const isOnline = state.transport === "online";
   if (elArenaModeBadge) {
@@ -286,17 +315,37 @@ function syncTransportBadges() {
   }
   if (elShareUrlLabel) {
     elShareUrlLabel.textContent = isOnline
-      ? "🌐 SHARE ONLINE ROOM LINK"
-      : "📡 SHARE LAN JOIN URL";
+      ? "🌐 SHARE ONLINE LOBBY LINK"
+      : "📡 SHARE LAN LOBBY LINK";
   }
-  if (elRoomControlCard) {
-    elRoomControlCard.classList.toggle("hidden", !isOnline);
+  if (elActiveLobbyNameBadge) {
+    elActiveLobbyNameBadge.textContent =
+      (state.lobby && state.lobby.lobby_name) ||
+      (state.roomCode === "ARENA1" ? "Public Arena" : `Lobby ${state.roomCode}`);
   }
   if (elActiveRoomBadge) {
     elActiveRoomBadge.textContent = state.roomCode;
   }
-  if (elRoomCodeInput && !elRoomCodeInput.value) {
-    elRoomCodeInput.value = state.roomCode;
+  if (elActiveLobbyLockBadge) {
+    const hasPass = Boolean(state.lobby && state.lobby.has_passcode);
+    elActiveLobbyLockBadge.textContent = hasPass ? "🔒 Passcode" : "🌐 Open";
+    elActiveLobbyLockBadge.className = `lock-mini-badge ${hasPass ? "locked" : "open"}`;
+  }
+  if (elHostCrownBadge) {
+    elHostCrownBadge.classList.toggle("hidden", !state.isHost);
+  }
+  if (elLobbyPasscodeHint) {
+    if (state.isHost && state.lobby && state.lobby.passcode) {
+      elLobbyPasscodeHint.innerHTML = `You are <strong>Host</strong> • Passcode: <strong style="color:#fde68a">${escapeHtml(
+        state.lobby.passcode
+      )}</strong>`;
+    } else if (state.isHost) {
+      elLobbyPasscodeHint.innerHTML =
+        "You are <strong>Host</strong> of this Lobby — invite players or click + Create Lobby anytime";
+    } else {
+      elLobbyPasscodeHint.textContent =
+        "Create your own Lobby to become Host, or browse/join existing Lobbies";
+    }
   }
   if (elMyRecoveryCodeLabel && state.recoveryCode) {
     elMyRecoveryCodeLabel.textContent = state.recoveryCode;
@@ -337,6 +386,7 @@ function connectWS() {
   const params = new URLSearchParams();
   if (state.token) params.set("token", state.token);
   if (state.myName) params.set("name", state.myName);
+  if (state.roomCode) params.set("room", state.roomCode);
 
   const ws = new WebSocket(`${proto}//${window.location.host}/ws?${params.toString()}`);
   state.ws = ws;
@@ -550,21 +600,6 @@ async function sendWS(payload) {
   }
 }
 
-async function switchOnlineRoom(nextRoomRaw) {
-  const cleaned = String(nextRoomRaw || "")
-    .replace(/[^A-Za-z0-9]/g, "")
-    .toUpperCase()
-    .slice(0, 10);
-  if (!cleaned) {
-    showToast("Enter an alphanumeric Room Code (e.g. ARENA1).", "warn");
-    return;
-  }
-  state.roomCode = cleaned;
-  if (elRoomCodeInput) elRoomCodeInput.value = cleaned;
-  await connectOnline();
-  showToast(`Joined Online Room ${cleaned}!`);
-}
-
 async function restoreSessionByKey(rawKey) {
   const key = String(rawKey || "").trim().toUpperCase();
   if (!key) {
@@ -596,27 +631,151 @@ async function restoreSessionByKey(rawKey) {
   if (elRestoreCodeInput) elRestoreCodeInput.value = "";
 }
 
-if (elBtnJoinRoom) {
-  elBtnJoinRoom.onclick = () => switchOnlineRoom(elRoomCodeInput?.value);
-}
-if (elRoomCodeInput) {
-  elRoomCodeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      switchOnlineRoom(elRoomCodeInput.value);
+function renderAvailableLobbiesModal() {
+  if (!elAvailableLobbiesList) return;
+  const lobbies = (state.lobby && state.lobby.available_lobbies) || [];
+  elAvailableLobbiesList.innerHTML = "";
+
+  if (!lobbies.length) {
+    elAvailableLobbiesList.innerHTML =
+      '<div class="empty-feed-hint">No active lobbies yet — click + Create Lobby to host one!</div>';
+    return;
+  }
+
+  lobbies.forEach((item) => {
+    const isCurrent = item.room_code === state.roomCode;
+    const row = document.createElement("div");
+    row.className = `avail-lobby-row ${isCurrent ? "current" : ""}`;
+    const lockBadge = item.has_passcode
+      ? '<span class="lock-mini-badge locked">🔒 Passcode</span>'
+      : '<span class="lock-mini-badge open">🌐 Open</span>';
+    const creatorTag = item.is_creator
+      ? '<span class="host-crown-mini">👑 Your Lobby</span>'
+      : "";
+
+    row.innerHTML = `
+      <div class="avail-lobby-info">
+        <div class="avail-lobby-title">
+          <span>🏰 ${escapeHtml(item.lobby_name)}</span>
+          <span class="room-code-mini">${escapeHtml(item.room_code)}</span>
+          ${lockBadge}
+          ${creatorTag}
+        </div>
+        <div class="avail-lobby-sub">
+          Host: <strong>${escapeHtml(item.host_name)}</strong> • ${item.player_count} online • ${escapeHtml(
+      String(item.mode || "coop").toUpperCase()
+    )}
+        </div>
+      </div>
+      <div>
+        <button type="button" class="${
+          isCurrent ? "secondary-btn" : "continue-btn"
+        } compact-bar-btn" ${isCurrent ? "disabled" : ""}>
+          ${isCurrent ? "✓ Inside" : item.has_passcode && !item.is_creator ? "🔒 Select" : "Join"}
+        </button>
+      </div>
+    `;
+
+    const btn = row.querySelector("button");
+    if (btn && !isCurrent) {
+      btn.onclick = () => {
+        if (item.has_passcode && !item.is_creator) {
+          elJoinLobbyQueryInput.value = item.room_code;
+          elJoinLobbyPassInput.value = "";
+          elJoinLobbyPassInput.focus();
+          showToast(`Enter passcode for '${item.lobby_name}' below.`);
+        } else {
+          sendWS({ type: "join_lobby", query: item.room_code, passcode: "" });
+          elJoinLobbyModal.classList.add("hidden");
+        }
+      };
     }
+    elAvailableLobbiesList.appendChild(row);
   });
 }
-if (elBtnRandomRoom) {
-  elBtnRandomRoom.onclick = () => {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let code = "";
-    for (let i = 0; i < 6; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
-    switchOnlineRoom(code);
-  };
+
+function openCreateLobbyModal() {
+  if (!elCreateLobbyModal) return;
+  const defaultName = state.myName ? `${state.myName}'s Lobby` : "Commander's Lobby";
+  if (elCreateLobbyNameInput && !elCreateLobbyNameInput.value) {
+    elCreateLobbyNameInput.value = defaultName;
+  }
+  if (elCreateLobbyPassInput) elCreateLobbyPassInput.value = "";
+  elCreateLobbyModal.classList.remove("hidden");
+  setTimeout(() => elCreateLobbyNameInput?.select(), 30);
 }
+
+function openJoinLobbyModal(prefillRoom = "", promptReason = "") {
+  if (!elJoinLobbyModal) return;
+  renderAvailableLobbiesModal();
+  if (elJoinLobbyModalTitle) {
+    elJoinLobbyModalTitle.textContent = promptReason
+      ? "🔒 Lobby Passcode Required"
+      : "🔎 Browse & Join Lobbies";
+  }
+  if (elJoinLobbyModalSub) {
+    elJoinLobbyModalSub.textContent =
+      promptReason ||
+      "Pick an active Lobby below or enter a Lobby Name / Code & Passcode.";
+  }
+  if (elJoinLobbyQueryInput) {
+    elJoinLobbyQueryInput.value = prefillRoom || "";
+  }
+  if (elJoinLobbyPassInput) {
+    elJoinLobbyPassInput.value = "";
+  }
+  elJoinLobbyModal.classList.remove("hidden");
+  setTimeout(() => {
+    if (prefillRoom) {
+      elJoinLobbyPassInput?.focus();
+    } else {
+      elJoinLobbyQueryInput?.focus();
+    }
+  }, 30);
+}
+
+if (elBtnOpenCreateLobby) {
+  elBtnOpenCreateLobby.onclick = openCreateLobbyModal;
+}
+document.getElementById("btnCloseCreateLobby")?.addEventListener("click", () => {
+  elCreateLobbyModal?.classList.add("hidden");
+});
+document.getElementById("btnCancelCreateLobby")?.addEventListener("click", () => {
+  elCreateLobbyModal?.classList.add("hidden");
+});
+if (elCreateLobbyForm) {
+  elCreateLobbyForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const lobbyName = (elCreateLobbyNameInput?.value || "").trim();
+    const passcode = (elCreateLobbyPassInput?.value || "").trim();
+    sendWS({ type: "create_lobby", lobby_name: lobbyName, passcode });
+    elCreateLobbyModal?.classList.add("hidden");
+  });
+}
+
+if (elBtnOpenJoinLobby) {
+  elBtnOpenJoinLobby.onclick = () => openJoinLobbyModal();
+}
+document.getElementById("btnCloseJoinLobby")?.addEventListener("click", () => {
+  elJoinLobbyModal?.classList.add("hidden");
+});
+document.getElementById("btnCancelJoinLobby")?.addEventListener("click", () => {
+  elJoinLobbyModal?.classList.add("hidden");
+});
+if (elJoinLobbyForm) {
+  elJoinLobbyForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const query = (elJoinLobbyQueryInput?.value || "").trim();
+    const passcode = (elJoinLobbyPassInput?.value || "").trim();
+    if (!query) {
+      showToast("Enter a Lobby Name or Room Code.", "warn");
+      return;
+    }
+    sendWS({ type: "join_lobby", query, passcode });
+    elJoinLobbyModal?.classList.add("hidden");
+  });
+}
+
 if (elBtnCopyRecoveryCode) {
   elBtnCopyRecoveryCode.onclick = () => {
     if (!state.recoveryCode) return;
@@ -647,6 +806,7 @@ function getUnitSpecClient(unit) {
 
 function handleServerMessage(msg) {
   if (msg.type === "welcome") {
+    const prevRoom = state.roomCode;
     state.token = msg.token;
     sessionStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
     localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
@@ -655,9 +815,13 @@ function handleServerMessage(msg) {
       state.recoveryCode = msg.recovery_code;
       localStorage.setItem(STORAGE_RECOVERY_KEY, msg.recovery_code);
     }
-    if (msg.room_code && msg.room_code !== "LAN") {
+    if (msg.room_code) {
       state.roomCode = msg.room_code;
       localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      syncRoomUrlBar(msg.room_code);
+      if (state.transport === "online" && msg.room_code !== prevRoom) {
+        connectSupabaseRealtimeWS();
+      }
     }
     state.myName = msg.name;
     localStorage.setItem(STORAGE_NAME_KEY, msg.name);
@@ -678,10 +842,13 @@ function handleServerMessage(msg) {
     resetBattleLogs(msg.battle_logs || []);
   } else if (msg.type === "lobby_state") {
     state.lobby = msg;
-    if (msg.room_code && msg.room_code !== "LAN" && msg.room_code !== state.roomCode) {
+    if (msg.room_code && msg.room_code !== state.roomCode) {
       state.roomCode = msg.room_code;
       localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
-      syncTransportBadges();
+      syncRoomUrlBar(msg.room_code);
+      if (state.transport === "online") {
+        connectSupabaseRealtimeWS();
+      }
     }
     state.lanUrl = msg.lan_url || state.lanUrl;
     elHudLanUrl.textContent = state.lanUrl;
@@ -693,6 +860,10 @@ function handleServerMessage(msg) {
       state.isReady = meEntry.ready;
       state.myTribe = meEntry.tribe_id;
       state.spectator = meEntry.spectator;
+    }
+    syncTransportBadges();
+    if (elJoinLobbyModal && !elJoinLobbyModal.classList.contains("hidden")) {
+      renderAvailableLobbiesModal();
     }
 
     if (!msg.in_game) {
@@ -782,6 +953,9 @@ function handleServerMessage(msg) {
     appendBattleLog(msg.entry);
   } else if (msg.type === "battle_logs_reset") {
     resetBattleLogs(msg.logs || []);
+  } else if (msg.type === "passcode_required") {
+    showToast(msg.text || "Passcode required to join this Lobby.", "warn");
+    openJoinLobbyModal(msg.room_code || "", msg.text || "");
   } else if (msg.type === "toast") {
     showToast(msg.text, msg.level || "info");
   }

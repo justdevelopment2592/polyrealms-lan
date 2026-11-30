@@ -1101,6 +1101,171 @@ html, body, #app {
   white-space: nowrap;
 }
 
+.compact-create-btn {
+  padding: 6px 12px !important;
+  font-size: 0.78rem !important;
+  min-height: 32px !important;
+  white-space: nowrap;
+  width: auto !important;
+}
+
+.lobby-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.room-code-mini {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #475c82;
+  color: #cbd5e1;
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.lock-mini-badge {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  border: 1px solid currentColor;
+}
+
+.lock-mini-badge.open {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.lock-mini-badge.locked {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.host-crown-mini {
+  background: rgba(250, 204, 21, 0.22);
+  border: 1px solid #facc15;
+  color: #fef08a;
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  font-weight: 900;
+}
+
+/* Create / Join Lobby Dialogs */
+.lobby-dialog-window {
+  width: min(560px, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lobby-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dialog-field > span {
+  font-size: 0.74rem;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: #cbd5e1;
+}
+
+.dialog-field input {
+  background: #16223b;
+  border: 2px solid #475c82;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45);
+  padding: 9px 11px;
+  color: var(--text-main);
+  font-size: 0.9rem;
+  font-weight: 700;
+  outline: none;
+}
+
+.dialog-field input:focus {
+  border-color: var(--px-border-cyan);
+}
+
+.join-inputs-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 10px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.dialog-actions .launch-btn {
+  width: auto;
+  padding: 9px 18px;
+  font-size: 0.88rem;
+}
+
+.available-lobbies-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.avail-lobby-row {
+  background: rgba(15, 23, 42, 0.88);
+  border: 2px solid #2e4266;
+  padding: 8px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.avail-lobby-row.current {
+  border-color: #60a5fa;
+  background: rgba(37, 99, 235, 0.16);
+}
+
+.avail-lobby-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.avail-lobby-title {
+  font-weight: 900;
+  font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.avail-lobby-sub {
+  font-size: 0.73rem;
+  color: #94a3b8;
+}
+
+@media (max-width: 600px) {
+  .join-inputs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Lobby Top Switcher: New Battle vs Continue Saved Matches */
 .lobby-view-bar {
   display: grid;
