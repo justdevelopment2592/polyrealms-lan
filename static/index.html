@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>PolyRealms — Real-Time Isometric Strategy</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <div id="app">
@@ -203,10 +203,10 @@
         <!-- Top-Level Lobby View Switcher: New Battle vs Continue Saved Matches -->
         <div class="lobby-view-bar">
           <button id="btnViewNewBattle" type="button" class="lobby-view-tab active">
-            ⚔️ Create / Join New Battle
+            ⚔️ <span class="desk-only-inline">Create / Join </span>New Battle
           </button>
           <button id="btnViewSavedMatches" type="button" class="lobby-view-tab">
-            ▶️ Continue Saved Matches <span id="savedGamesCount" class="saved-pill-count">0</span>
+            ▶️ <span class="desk-only-inline">Continue </span>Saved<span class="desk-only-inline"> Matches</span> <span id="savedGamesCount" class="saved-pill-count">0</span>
           </button>
         </div>
 
@@ -399,14 +399,14 @@
         <div class="modal-header skill-tree-header">
           <div>
             <h2>✨ Realm Constellation Skill Tree</h2>
-            <p class="modal-sub">Tap any node to inspect or unlock skills. Available Stars: <strong id="techModalStars" style="color:#facc15">0★</strong> • Unlocked: <strong id="techUnlockedCount" style="color:#4ade80">1/18</strong></p>
+            <p class="modal-sub"><span class="desk-only-inline">Tap any node to inspect or unlock skills. </span>Stars: <strong id="techModalStars" style="color:#facc15">0★</strong> • Unlocked: <strong id="techUnlockedCount" style="color:#4ade80">1/18</strong></p>
           </div>
           <button id="btnCloseTech" class="close-btn" type="button">✕</button>
         </div>
 
         <div id="skillTreeViewport" class="skill-tree-viewport">
           <div id="skillTreeStage" class="skill-tree-stage">
-            <svg id="skillTreeSvg" class="skill-tree-svg" viewBox="0 0 960 620" preserveAspectRatio="xMidYMid meet"></svg>
+            <svg id="skillTreeSvg" class="skill-tree-svg" viewBox="0 0 960 620" preserveAspectRatio="none"></svg>
             <div id="skillTreeNodesLayer" class="skill-tree-nodes-layer"></div>
           </div>
         </div>
@@ -501,6 +501,6 @@
     <div id="toastContainer" class="toast-container"></div>
   </div>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=3"></script>
 </body>
 </html>

@@ -259,6 +259,15 @@ window.addEventListener("resize", () => {
     elMobileDrawerScrim.classList.add("hidden");
   }
   updateUnreadBadge();
+  if (state.game) {
+    updateTopHudAndDock();
+    renderLeaderboard();
+    if (elTechModal && !elTechModal.classList.contains("hidden")) {
+      renderTechModal();
+    }
+  } else if (state.lobby) {
+    renderLobbyState();
+  }
 });
 
 // Start drawer closed so Lobby & Game Canvas are 100% unobstructed; Lower-Right button opens anytime
@@ -1137,29 +1146,36 @@ function renderLobbyState() {
   });
 
   // Render Connected Players with explicit Ready / Not Ready status pills
+  const compactMobile = isMobileViewport();
   elLobbyPlayersList.innerHTML = "";
   allPlayers.forEach((p) => {
     const row = document.createElement("div");
     row.className = "lobby-player-row";
     let statusRight = "";
     if (p.in_match_number) {
-      statusRight = `<span class="ready-pill ok" style="color:#38bdf8">🎮 MATCH #${p.in_match_number}</span>`;
+      statusRight = `<span class="ready-pill ok" style="color:#38bdf8">🎮 #${p.in_match_number}</span>`;
     } else if (p.ready) {
-      statusRight = `<span class="ready-pill ok">✓ READY</span>`;
+      statusRight = `<span class="ready-pill ok">${compactMobile ? "✓" : "✓ READY"}</span>`;
     } else if (p.is_host && lobbyPlayerCount === 1) {
-      statusRight = `<span class="ready-pill ok">👑 SOLO READY</span>`;
+      statusRight = `<span class="ready-pill ok">${compactMobile ? "👑 READY" : "👑 SOLO READY"}</span>`;
     } else {
-      statusRight = `<span class="ready-pill wait">⏳ NOT READY</span>`;
+      statusRight = `<span class="ready-pill wait">${compactMobile ? "⏳" : "⏳ NOT READY"}</span>`;
     }
 
+    const hostTag = p.is_host
+      ? `<span class="ai-tag" style="background:#eab30833;border-color:#eab308;color:#fde047">${
+          compactMobile ? "👑" : "👑 HOST"
+        }</span>`
+      : "";
+
     row.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;font-weight:800;min-width:0">
+      <div class="lobby-player-left">
         <span class="dot" style="background:${p.color};color:${p.color}"></span>
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.name)}</span>
-        ${p.is_host ? '<span class="ai-tag" style="background:#eab30833;border-color:#eab308;color:#fde047">👑 HOST</span>' : ""}
+        <span class="lobby-player-name">${escapeHtml(p.name)}</span>
+        ${hostTag}
       </div>
-      <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem;flex-shrink:0">
-        <span style="color:#cbd5e1;font-weight:700">${escapeHtml(p.tribe_name)}</span>
+      <div class="lobby-player-right">
+        <span class="lobby-player-tribe">${escapeHtml(p.tribe_name)}</span>
         ${statusRight}
       </div>
     `;
@@ -1412,7 +1428,9 @@ function updateTopHudAndDock() {
     const tribeName = state.catalog?.tribes[g.me.tribe_id]?.name || g.me.name;
     elMyColorDot.style.background = g.me.color;
     elMyColorDot.style.color = g.me.color;
-    elMyTribeLabel.textContent = `${g.me.name} (${tribeName})`;
+    elMyTribeLabel.textContent = isMobileViewport()
+      ? tribeName
+      : `${g.me.name} (${tribeName})`;
     elHudStars.textContent = g.me.stars;
     elHudIncome.textContent = `+${g.me.income}`;
     elHudScore.textContent = g.me.score.toLocaleString();
@@ -1444,7 +1462,9 @@ function updateTopHudAndDock() {
 function renderLeaderboard() {
   const g = state.game;
   if (!g) return;
-  elCycleCounter.textContent = `Cycle ${g.cycle}`;
+  elCycleCounter.textContent = isMobileViewport()
+    ? `🔄 ${g.cycle}`
+    : `Cycle ${g.cycle}`;
   elLeaderboardList.innerHTML = "";
 
   g.leaderboard.forEach((entry, idx) => {
@@ -1677,10 +1697,10 @@ function renderBottomInspector() {
           ${spec.flying && !unit.embarked ? '<span class="flying-badge">🕊️ FLY</span>' : ""}
         </div>
         <div class="insp-sub">
-          HP ${unit.hp}/${unit.max_hp} •
-          ATK <strong style="color:${atkBuffed ? "#4ade80" : "inherit"}">${liveAtk}</strong> •
-          DEF <strong style="color:${defBuffed ? "#38bdf8" : "inherit"}">${liveDef}</strong> • ${
-            ready ? '<strong style="color:#4ade80">Ready</strong>' : `${unit.cd_rem.toFixed(1)}s`
+          ❤️ ${unit.hp}/${unit.max_hp} •
+          ⚔️ <strong style="color:${atkBuffed ? "#4ade80" : "inherit"}">${liveAtk}</strong> •
+          🛡️ <strong style="color:${defBuffed ? "#38bdf8" : "inherit"}">${liveDef}</strong> • ${
+            ready ? '<strong style="color:#4ade80">⚡ Ready</strong>' : `⏳ ${unit.cd_rem.toFixed(1)}s`
           }
         </div>
       </div>
@@ -2341,6 +2361,11 @@ const TIER_ELLIPSE = {
   2: { rx: 258, ry: 178 },
   3: { rx: 374, ry: 256 },
 };
+const TIER_ELLIPSE_MOBILE = {
+  1: { rx: 148, ry: 96 },
+  2: { rx: 282, ry: 184 },
+  3: { rx: 416, ry: 272 },
+};
 
 function getBranchAngleDeg(branchId) {
   const meta = state.catalog?.tech_branches?.[branchId];
@@ -2359,7 +2384,8 @@ function getBranchAngleDeg(branchId) {
 function getSkillCoords(tech) {
   const deg = getBranchAngleDeg(tech.branch);
   const rad = (deg * Math.PI) / 180;
-  const radii = TIER_ELLIPSE[tech.tier] || TIER_ELLIPSE[1];
+  const table = isMobileViewport() ? TIER_ELLIPSE_MOBILE : TIER_ELLIPSE;
+  const radii = table[tech.tier] || table[1];
   return {
     x: SKILL_CX + Math.cos(rad) * radii.rx,
     y: SKILL_CY + Math.sin(rad) * radii.ry,
@@ -2412,9 +2438,10 @@ function renderTechModal() {
   const posMap = new Map();
   allTechs.forEach((t) => posMap.set(t.id, getSkillCoords(t)));
 
+  const ellipseTable = isMobileViewport() ? TIER_ELLIPSE_MOBILE : TIER_ELLIPSE;
   let svgHtml = "";
   [1, 2, 3].forEach((tier) => {
-    const { rx, ry } = TIER_ELLIPSE[tier];
+    const { rx, ry } = ellipseTable[tier];
     svgHtml += `<ellipse cx="${SKILL_CX}" cy="${SKILL_CY}" rx="${rx}" ry="${ry}" fill="none" stroke="rgba(148,163,184,0.12)" stroke-width="1.5" stroke-dasharray="5 6" />`;
   });
 

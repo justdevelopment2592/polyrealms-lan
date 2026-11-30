@@ -549,7 +549,8 @@ class PolyRealmsTests(unittest.TestCase):
             return json.loads(full_body.decode("utf-8"))
 
         async def run_online_flow() -> None:
-            room_code = "TESTRM9"
+            import uuid
+            room_code = f"TRM{uuid.uuid4().hex[:5].upper()}"
             # 1. Connect from public internet IP
             c_res = await post_json("/api/online/connect", {"room_code": room_code, "name": "JustinCloud"})
             events = c_res["events"]
@@ -602,6 +603,7 @@ class PolyRealmsTests(unittest.TestCase):
             w2_initial = next(e for e in c2["events"] if e["type"] == "welcome")
             self.assertFalse(w2_initial["is_host"])
 
+            custom_lobby_name = f"Dragon Sanctum {room_code}"
             created = await post_json(
                 "/api/online/send",
                 {
@@ -609,7 +611,7 @@ class PolyRealmsTests(unittest.TestCase):
                     "room_code": room_code,
                     "payload": {
                         "type": "create_lobby",
-                        "lobby_name": "Dragon Sanctum",
+                        "lobby_name": custom_lobby_name,
                         "passcode": "secret77",
                     },
                 },
@@ -617,23 +619,23 @@ class PolyRealmsTests(unittest.TestCase):
             c_welcome = next(e for e in created["events"] if e["type"] == "welcome")
             c_lobby = next(e for e in created["events"] if e["type"] == "lobby_state")
             self.assertTrue(c_welcome["is_host"])
-            self.assertEqual(c_lobby["lobby_name"], "Dragon Sanctum")
+            self.assertEqual(c_lobby["lobby_name"], custom_lobby_name)
             self.assertTrue(c_lobby["has_passcode"])
             self.assertEqual(c_lobby["passcode"], "secret77")
 
-            # 7. First user tries joining "Dragon Sanctum" without passcode -> blocked with passcode_required!
+            # 7. First user tries joining without passcode -> blocked with passcode_required!
             denied = await post_json(
                 "/api/online/send",
                 {
                     "token": token,
                     "room_code": room_code,
-                    "payload": {"type": "join_lobby", "query": "Dragon Sanctum", "passcode": ""},
+                    "payload": {"type": "join_lobby", "query": custom_lobby_name, "passcode": ""},
                 },
             )
             self.assertFalse(denied["ok"])
             self.assertTrue(any(e["type"] == "passcode_required" for e in denied["events"]))
 
-            # 8. First user joins "Dragon Sanctum" WITH right passcode -> enters as Guest, Creator stays Host!
+            # 8. First user joins WITH right passcode -> enters as Guest, Creator stays Host!
             joined = await post_json(
                 "/api/online/send",
                 {
@@ -641,14 +643,14 @@ class PolyRealmsTests(unittest.TestCase):
                     "room_code": room_code,
                     "payload": {
                         "type": "join_lobby",
-                        "query": "Dragon Sanctum",
+                        "query": custom_lobby_name,
                         "passcode": "secret77",
                     },
                 },
             )
             self.assertTrue(joined["ok"])
             j_lobby = next(e for e in joined["events"] if e["type"] == "lobby_state")
-            self.assertEqual(j_lobby["lobby_name"], "Dragon Sanctum")
+            self.assertEqual(j_lobby["lobby_name"], custom_lobby_name)
             host_p = next(p for p in j_lobby["players"] if p["is_host"])
             self.assertEqual(host_p["name"], "GuestTwo")
 
