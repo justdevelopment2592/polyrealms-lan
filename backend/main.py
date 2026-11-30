@@ -65,37 +65,76 @@ def is_lan_address(host: Optional[str]) -> bool:
         return False
 
 
-def detect_lan_ip() -> str:
-    """Best-effort detection of this machine's local network IPv4 address (even offline!)."""
+def detect_all_lan_ips() -> List[str]:
+    """Detect all active private LAN IPv4 addresses on this machine (macOS, Windows & Linux), Wi-Fi prioritized."""
+    found: List[str] = []
+
+    def _add(cand: str) -> None:
+        c = cand.strip()
+        if c and not c.startswith("127.") and not c.startswith("169.254.") and is_lan_address(c):
+            if c not in found:
+                found.append(c)
+
+    for probe_target in (("192.168.1.1", 80), ("10.255.255.255", 1)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(probe_target)
+                _add(s.getsockname()[0])
+        except OSError:
+            pass
+
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.168.1.1", 80))
-            ip = s.getsockname()[0]
-            if ip and not ip.startswith("127."):
-                return ip
-    except OSError:
-        pass
-    try:
+        import re
         import subprocess
 
-        out = subprocess.check_output(["/sbin/ifconfig"], text=True, timeout=1.5)
-        for line in out.splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 2 and parts[0] == "inet":
-                cand = parts[1]
-                if not cand.startswith("127.") and is_lan_address(cand):
-                    return cand
+        if os.name == "nt":
+            out = subprocess.check_output(["ipconfig"], text=True, timeout=1.5, errors="ignore")
+            for match in re.findall(r"IPv4[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", out):
+                _add(match)
+        else:
+            out = subprocess.check_output(["/sbin/ifconfig"], text=True, timeout=1.5, errors="ignore")
+            for line in out.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0] == "inet":
+                    _add(parts[1])
     except Exception:
         pass
+
     try:
         hostname = socket.gethostname()
         for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
-            ip = info[4][0]
-            if ip and not ip.startswith("127."):
-                return ip
+            _add(info[4][0])
     except OSError:
         pass
-    return "127.0.0.1"
+
+    def _priority(ip_str: str) -> int:
+        if ip_str.startswith("192.168."):
+            return 0
+        if ip_str.startswith("10."):
+            return 1
+        if ip_str.startswith("172."):
+            return 2
+        return 3
+
+    found.sort(key=_priority)
+    return found
+
+
+def detect_lan_ip() -> str:
+    """Primary local network IPv4 address of the Main Server."""
+    ips = detect_all_lan_ips()
+    return ips[0] if ips else "127.0.0.1"
+
+
+def is_server_host_machine(client_host: Optional[str], all_ips: Optional[List[str]] = None) -> bool:
+    """Return True when the HTTP/WS client is running directly on this Main Server machine."""
+    if not client_host:
+        return False
+    clean = client_host.split("%")[0]
+    if clean in ("127.0.0.1", "::1", "localhost", "testclient", "::ffff:127.0.0.1"):
+        return True
+    ips = all_ips if all_ips is not None else detect_all_lan_ips()
+    return clean in set(ips)
 
 
 @dataclass
@@ -397,6 +436,9 @@ class LANGameServer:
                     "in_match_number": in_match_num,
                 }
             )
+        all_ips = detect_all_lan_ips()
+        lan_ip = all_ips[0] if all_ips else "127.0.0.1"
+        host_player = next((p["name"] for p in players_list if p["is_host"]), "")
         return {
             "type": "lobby_state",
             "room_code": room.room_code,
@@ -404,10 +446,14 @@ class LANGameServer:
             "has_passcode": bool(room.passcode),
             "passcode": room.passcode if viewer.is_host else "",
             "creator_faction_id": room.creator_faction_id,
+            "main_host_name": host_player,
             "in_game": viewer.current_game_id is not None and viewer.current_game_id in self.games,
             "current_game_id": viewer.current_game_id,
             "lan_url": self.lan_url(room.room_code),
-            "server_address": f"{detect_lan_ip()}:{self.port}",
+            "lan_ip": lan_ip,
+            "port": self.port,
+            "server_address": f"{lan_ip}:{self.port}",
+            "all_server_addresses": [f"{ip}:{self.port}" for ip in all_ips] or [f"127.0.0.1:{self.port}"],
             "settings": room.settings,
             "players": players_list,
             "saved_games": self._serialize_saved_games_for(viewer),
@@ -920,14 +966,19 @@ def _allow_request_origin(client_host: Optional[str], path: str = "") -> bool:
 @app.middleware("http")
 async def enforce_lan_only(request: Request, call_next):
     if request.method == "OPTIONS":
-        return await call_next(request)
+        resp = await call_next(request)
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        resp.headers.setdefault("Access-Control-Allow-Origin", "*")
+        return resp
     client_host = request.client.host if request.client else None
     if not _allow_request_origin(client_host, request.url.path):
         return JSONResponse(
             status_code=403,
             content={"error": "LAN access only. Set ALLOW_INTERNET=1 or deploy to Vercel for WAN play."},
         )
-    return await call_next(request)
+    resp = await call_next(request)
+    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+    return resp
 
 
 app.add_middleware(
@@ -940,13 +991,27 @@ app.add_middleware(
 
 
 @app.get("/api/info")
-async def api_info():
-    lan_ip = detect_lan_ip()
+async def api_info(request: Request):
+    all_ips = detect_all_lan_ips()
+    lan_ip = all_ips[0] if all_ips else "127.0.0.1"
+    client_host = request.client.host if request.client else None
+    arena_host = next(
+        (
+            s.name
+            for s in game_server.sessions.values()
+            if s.ws is not None and s.is_host and s.room_code == "ARENA1"
+        ),
+        "",
+    )
     return {
         "lan_url": game_server.lan_url(),
         "lan_ip": lan_ip,
         "port": game_server.port,
         "server_address": f"{lan_ip}:{game_server.port}",
+        "all_server_addresses": [f"{ip}:{game_server.port}" for ip in all_ips]
+        or [f"127.0.0.1:{game_server.port}"],
+        "is_local_host_machine": is_server_host_machine(client_host, all_ips),
+        "main_host_name": arena_host,
         "active_matches": len(game_server.games),
         "players_online": sum(1 for s in game_server.sessions.values() if s.ws is not None),
     }
@@ -965,8 +1030,17 @@ async def websocket_endpoint(ws: WebSocket):
     room_param = (ws.query_params.get("room") or "").strip().upper()[:10]
     pass_param = (ws.query_params.get("passcode") or "").strip()
 
+    role_param = (ws.query_params.get("role") or "").strip().lower()
+    is_owner_machine = is_server_host_machine(client_host)
+
     session = await game_server.register_or_reconnect(ws, token_param, name_param)
     pending_passcode_prompt: Optional[Dict[str, Any]] = None
+
+    if role_param == "host" and is_owner_machine:
+        async with game_server.lock:
+            rm_claim = game_server.get_or_create_room(session.room_code)
+            rm_claim.creator_faction_id = session.faction_id
+            game_server._ensure_host_assigned()
 
     if room_param and room_param != session.room_code:
         async with game_server.lock:
@@ -998,6 +1072,8 @@ async def websocket_endpoint(ws: WebSocket):
 
     def _make_welcome(sess: PlayerSession, act_m: Optional[MatchInstance]) -> Dict[str, Any]:
         rm = game_server.get_or_create_room(sess.room_code)
+        all_ips = detect_all_lan_ips()
+        lan_ip = all_ips[0] if all_ips else "127.0.0.1"
         return {
             "type": "welcome",
             "token": sess.token,
@@ -1007,9 +1083,14 @@ async def websocket_endpoint(ws: WebSocket):
             "name": sess.name,
             "tribe_id": sess.tribe_id,
             "is_host": sess.is_host,
+            "is_server_owner": is_owner_machine,
             "spectator": sess.spectator,
             "lan_url": game_server.lan_url(rm.room_code),
-            "server_address": f"{detect_lan_ip()}:{game_server.port}",
+            "lan_ip": lan_ip,
+            "port": game_server.port,
+            "server_address": f"{lan_ip}:{game_server.port}",
+            "all_server_addresses": [f"{ip}:{game_server.port}" for ip in all_ips]
+            or [f"127.0.0.1:{game_server.port}"],
             "catalog": {
                 "tribes": TRIBES,
                 "heroes": HEROES,
@@ -1045,7 +1126,38 @@ async def websocket_endpoint(ws: WebSocket):
             async with game_server.lock:
                 game_server._ensure_host_assigned()
 
-                if msg_type == "create_lobby":
+                if msg_type == "establish_main_server":
+                    cur_rm = game_server.get_or_create_room(session.room_code)
+                    other_host_active = any(
+                        s.ws is not None
+                        and s.room_code == cur_rm.room_code
+                        and s.token != session.token
+                        and s.faction_id == cur_rm.creator_faction_id
+                        for s in game_server.sessions.values()
+                    )
+                    if is_owner_machine or not other_host_active:
+                        cur_rm.creator_faction_id = session.faction_id
+                        game_server._ensure_host_assigned()
+                        srv_addr = f"{detect_lan_ip()}:{game_server.port}"
+                        await ws.send_json(_make_welcome(session, None))
+                        await ws.send_json(
+                            {
+                                "type": "toast",
+                                "level": "info",
+                                "text": f"👑 Established as Main Server Host! Share Host IP: {srv_addr}",
+                            }
+                        )
+                        await game_server.broadcast_lobby()
+                    else:
+                        await ws.send_json(
+                            {
+                                "type": "toast",
+                                "level": "warn",
+                                "text": "Another Main Server Host is already active in this room — click + Create Lobby to host your own room!",
+                            }
+                        )
+
+                elif msg_type == "create_lobby":
                     raw_name = str(data.get("lobby_name") or "")
                     raw_pass = str(data.get("passcode") or "")
                     new_rm = game_server.create_lobby(session, raw_name, raw_pass)

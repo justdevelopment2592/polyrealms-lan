@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>PolyRealms — Real-Time Isometric Strategy</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <div id="app">
@@ -188,34 +188,62 @@
           </button>
         </div>
 
-        <!-- Offline LAN Manual Server IP Connection Bar -->
+        <!-- Offline LAN Main Server Host Identifier & Manual Host IP Bar -->
         <div id="lanServerConnectBar" class="lan-server-connect-bar hidden">
           <div class="lan-connect-meta">
             <div class="lobby-badge-row">
-              <span id="lanConnStatusBadge" class="lan-conn-pill disconnected">🟠 Enter Server IP</span>
-              <button id="btnCopyHostIp" type="button" class="host-ip-pill hidden" title="Copy Host Server IP Address for players on the same Wi-Fi">
-                🖥️ Host IP: <strong id="hostServerIpLabel">127.0.0.1:8000</strong> <span class="mini-copy-tag">Copy IP</span>
+              <span id="lanRoleIdentityBadge" class="lan-role-pill neutral">⚪ Choose Host or Connector</span>
+              <span id="lanConnStatusBadge" class="lan-conn-pill disconnected">🟠 Not Connected</span>
+              <button id="btnCopyHostIp" type="button" class="host-ip-pill hidden" title="Click to copy the Host IP Address for players on the same Wi-Fi">
+                🖥️ Host IP: <strong id="hostServerIpLabel">Detecting...</strong> <span class="mini-copy-tag">Copy IP</span>
               </button>
+              <button id="btnGetHostIp" type="button" class="secondary-btn compact-bar-btn get-ip-btn" title="Detect this server's Wi-Fi / LAN Host IP Address">🔍 Get Host IP</button>
+              <button id="btnEstablishMainServerBar" type="button" class="gold-host-btn compact-bar-btn" title="Establish yourself as the Main Server Host">👑 Establish Main Server</button>
             </div>
-            <span id="lanConnectHint" class="cloud-hint">Same Wi-Fi network required — enter the Host's Server IP address (e.g. 192.168.100.150:8000) to connect to that lobby.</span>
+            <span id="lanConnectHint" class="cloud-hint">Establish yourself as the Main Server Host to get your Host IP, or enter another Host's IP address to connect.</span>
           </div>
           <form id="lanConnectForm" class="lan-connect-controls" autocomplete="off">
-            <input id="lanServerIpInput" type="text" maxlength="64" placeholder="Server IP (e.g. 192.168.100.150:8000)" />
+            <input id="lanServerIpInput" type="text" maxlength="64" placeholder="Host IP (e.g. 192.168.100.150:8000)" />
             <input id="lanServerRoomInput" type="text" maxlength="24" placeholder="Lobby / Code (Opt)" />
-            <button id="btnConnectLanServer" type="submit" class="launch-btn compact-create-btn">🔌 Connect Server</button>
+            <button id="btnConnectLanServer" type="submit" class="launch-btn compact-create-btn">🔌 Connect to Host</button>
             <button id="btnDisconnectLanServer" type="button" class="secondary-btn compact-bar-btn hidden">Disconnect</button>
           </form>
         </div>
 
-        <!-- Offline LAN Connector Gate (Shown until Connector inputs Server IP & connects) -->
+        <!-- Offline LAN Role Gate: Establish as Main Server (Host) vs Join via Host IP (Connector) -->
         <div id="offlineConnectGate" class="offline-connect-gate hidden">
-          <div class="offline-gate-icon">📡</div>
-          <div class="offline-gate-body">
-            <h3>Connect to a Same-Network LAN Server</h3>
-            <p>To join an <strong>Offline LAN Lobby</strong>, both devices must be on the same Wi-Fi / LAN network. Ask the Host for their <strong>Server IP Address</strong> (shown on their screen, e.g. <code>192.168.100.150:8000</code>), enter it above, and click <strong>🔌 Connect Server</strong>.</p>
-            <div class="offline-gate-actions">
-              <button id="btnFocusLanIpInput" type="button" class="launch-btn compact-create-btn">⌨️ Enter Server IP Address</button>
-              <button id="btnSwitchOnlineFromGate" type="button" class="secondary-btn compact-bar-btn">🌐 Switch to Online Lobby Anytime</button>
+          <div class="offline-role-grid">
+            <div class="offline-role-card host-role-card">
+              <div class="role-card-top">
+                <span class="role-chip host-chip">👑 HOST IDENTIFIER</span>
+                <span class="role-sub-chip">MAIN SERVER</span>
+              </div>
+              <h3>Establish as Main Server (Host)</h3>
+              <p>Set yourself as the <strong>Main Server Host</strong> on this Wi-Fi network. We will detect your <strong>Host IP Address</strong> so other players on the same network can connect to your lobby.</p>
+              <div id="gateHostIpBox" class="gate-host-ip-box">
+                <span>🖥️ Detected Host IP:</span>
+                <strong id="gateDetectedHostIpLabel">Click "Get Host IP" or "Establish"</strong>
+              </div>
+              <div class="offline-gate-actions">
+                <button id="btnEstablishMainServerGate" type="button" class="gold-host-btn">👑 Establish as Main Server</button>
+                <button id="btnDetectHostIpGate" type="button" class="secondary-btn compact-bar-btn">🔍 Get Host IP</button>
+              </div>
+            </div>
+
+            <div class="offline-role-card connector-role-card">
+              <div class="role-card-top">
+                <span class="role-chip connector-chip">🔌 CONNECTOR</span>
+                <span class="role-sub-chip">JOIN VIA HOST IP</span>
+              </div>
+              <h3>Connect to Host's Main Server</h3>
+              <p>Joining an established Main Server on the same Wi-Fi? Ask the Host for their <strong>Host IP Address</strong> (e.g. <code>192.168.100.150:8000</code>) and enter it below to connect.</p>
+              <form id="gateConnectForm" class="gate-connect-form" autocomplete="off">
+                <input id="gateLanIpInput" type="text" maxlength="64" placeholder="Enter Host IP (e.g. 192.168.100.150:8000)" />
+                <button type="submit" class="launch-btn compact-create-btn">🔌 Connect to Lobby</button>
+              </form>
+              <div class="offline-gate-actions">
+                <button id="btnSwitchOnlineFromGate" type="button" class="secondary-btn compact-bar-btn">🌐 Or Switch to Online Lobby Anytime</button>
+              </div>
             </div>
           </div>
         </div>
@@ -565,6 +593,6 @@
     <div id="toastContainer" class="toast-container"></div>
   </div>
 
-  <script type="module" src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/app.js?v=8"></script>
 </body>
 </html>

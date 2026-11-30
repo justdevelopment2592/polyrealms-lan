@@ -77,6 +77,10 @@ const state = {
   onlineApiBase: isCloudHostname() ? "" : DEFAULT_CLOUD_ORIGIN,
   lanServerHost: "", // e.g. "192.168.100.150:8000" when connected to a LAN server
   hostServerAddress: "", // Real Wi-Fi IP:port reported by the LAN server for sharing
+  isServerOwnerMachine: false,
+  mainHostName: "",
+  lanRole: initialUrlParams.get("role") === "host" ? "host" : "",
+  pendingEstablishMainServer: initialUrlParams.get("role") === "host",
   lanAutoReconnect: false,
   pendingLanJoinQuery: initialUrlParams.get("join") || "",
   ws: null,
@@ -206,9 +210,12 @@ const elBtnNetworkOffline = document.getElementById("btnNetworkOffline");
 const elOnlineActivePill = document.getElementById("onlineActivePill");
 const elOfflineActivePill = document.getElementById("offlineActivePill");
 const elLanServerConnectBar = document.getElementById("lanServerConnectBar");
+const elLanRoleIdentityBadge = document.getElementById("lanRoleIdentityBadge");
 const elLanConnStatusBadge = document.getElementById("lanConnStatusBadge");
 const elBtnCopyHostIp = document.getElementById("btnCopyHostIp");
 const elHostServerIpLabel = document.getElementById("hostServerIpLabel");
+const elBtnGetHostIp = document.getElementById("btnGetHostIp");
+const elBtnEstablishMainServerBar = document.getElementById("btnEstablishMainServerBar");
 const elLanConnectHint = document.getElementById("lanConnectHint");
 const elLanConnectForm = document.getElementById("lanConnectForm");
 const elLanServerIpInput = document.getElementById("lanServerIpInput");
@@ -216,7 +223,11 @@ const elLanServerRoomInput = document.getElementById("lanServerRoomInput");
 const elBtnConnectLanServer = document.getElementById("btnConnectLanServer");
 const elBtnDisconnectLanServer = document.getElementById("btnDisconnectLanServer");
 const elOfflineConnectGate = document.getElementById("offlineConnectGate");
-const elBtnFocusLanIpInput = document.getElementById("btnFocusLanIpInput");
+const elGateDetectedHostIpLabel = document.getElementById("gateDetectedHostIpLabel");
+const elBtnEstablishMainServerGate = document.getElementById("btnEstablishMainServerGate");
+const elBtnDetectHostIpGate = document.getElementById("btnDetectHostIpGate");
+const elGateConnectForm = document.getElementById("gateConnectForm");
+const elGateLanIpInput = document.getElementById("gateLanIpInput");
 const elBtnSwitchOnlineFromGate = document.getElementById("btnSwitchOnlineFromGate");
 const elLobbyConnectedBody = document.getElementById("lobbyConnectedBody");
 const elRoomControlCard = document.getElementById("roomControlCard");
@@ -496,18 +507,37 @@ function syncTransportBadges() {
   }
 
   const displayHostIp = state.hostServerAddress || state.lanServerHost || "";
+  const isMainHost = !isOnline && lanReady && state.isHost;
+
+  if (elLanRoleIdentityBadge) {
+    if (isMainHost) {
+      elLanRoleIdentityBadge.textContent = "👑 YOU ARE THE HOST • MAIN SERVER";
+      elLanRoleIdentityBadge.className = "lan-role-pill host-main";
+    } else if (lanReady) {
+      elLanRoleIdentityBadge.textContent = "🔌 CONNECTOR • JOINED MAIN SERVER";
+      elLanRoleIdentityBadge.className = "lan-role-pill connector";
+    } else {
+      elLanRoleIdentityBadge.textContent = "⚪ Choose Host or Connector";
+      elLanRoleIdentityBadge.className = "lan-role-pill neutral";
+    }
+  }
+
   if (elLanConnStatusBadge) {
-    if (lanReady) {
-      elLanConnStatusBadge.textContent = `🟢 Connected: ${state.lanServerHost}`;
+    if (isMainHost) {
+      elLanConnStatusBadge.textContent = `🟢 Main Server Live (${displayHostIp || state.lanServerHost})`;
+      elLanConnStatusBadge.className = "lan-conn-pill connected";
+    } else if (lanReady) {
+      elLanConnStatusBadge.textContent = `🟢 Connected to ${state.lanServerHost}`;
       elLanConnStatusBadge.className = "lan-conn-pill connected";
     } else if (!isOnline && state.lanServerHost) {
       elLanConnStatusBadge.textContent = `⏳ Connecting: ${state.lanServerHost}...`;
       elLanConnStatusBadge.className = "lan-conn-pill disconnected";
     } else {
-      elLanConnStatusBadge.textContent = "🟠 Disconnected — Enter Server IP";
+      elLanConnStatusBadge.textContent = "🟠 Not Connected";
       elLanConnStatusBadge.className = "lan-conn-pill disconnected";
     }
   }
+
   if (elBtnCopyHostIp) {
     const showIpPill = !isOnline && Boolean(displayHostIp);
     elBtnCopyHostIp.classList.toggle("hidden", !showIpPill);
@@ -515,40 +545,57 @@ function syncTransportBadges() {
       elHostServerIpLabel.textContent = displayHostIp;
     }
   }
+  if (elGateDetectedHostIpLabel) {
+    elGateDetectedHostIpLabel.textContent =
+      displayHostIp || "Click 'Get Host IP' or 'Establish as Main Server'";
+  }
+  if (elBtnEstablishMainServerBar) {
+    elBtnEstablishMainServerBar.classList.toggle("hidden", isOnline || isMainHost);
+  }
+
   if (elLanConnectHint) {
-    if (!isOnline && isLocalHostMachine() && displayHostIp) {
-      elLanConnectHint.innerHTML = `Share Server IP <strong style="color:#6ee7b7">${escapeHtml(
+    if (isMainHost && displayHostIp) {
+      elLanConnectHint.innerHTML = `👑 <strong>You are established as the Main Server Host!</strong> Share Host IP <strong style="color:#fde047">${escapeHtml(
         displayHostIp
-      )}</strong> with players on the same Wi-Fi — connectors enter this IP to join your Offline Lobby.`;
+      )}</strong> with players on the same Wi-Fi so they can connect to your lobby.`;
     } else if (lanReady) {
-      elLanConnectHint.innerHTML = `Connected to same-network server <strong style="color:#6ee7b7">${escapeHtml(
-        state.lanServerHost
-      )}</strong>. Enter another IP anytime to switch servers.`;
+      const hostInfo = state.mainHostName
+        ? ` • Main Server Host: <strong style="color:#fde047">👑 ${escapeHtml(state.mainHostName)}</strong>`
+        : "";
+      elLanConnectHint.innerHTML = `Connected to Main Server <strong style="color:#6ee7b7">${escapeHtml(
+        displayHostIp || state.lanServerHost
+      )}</strong>${hostInfo}.`;
     } else {
       elLanConnectHint.textContent =
-        "Same Wi-Fi network required — enter the Host's Server IP address (e.g. 192.168.100.150:8000) to connect to that lobby.";
+        "Click '👑 Establish as Main Server' if you are hosting, or enter the Host's IP address (e.g. 192.168.100.150:8000) to connect.";
     }
   }
   if (elBtnDisconnectLanServer) {
     elBtnDisconnectLanServer.classList.toggle("hidden", isOnline || !state.lanServerHost);
   }
   if (elBtnConnectLanServer) {
-    elBtnConnectLanServer.textContent = state.lanServerHost ? "🔌 Switch IP" : "🔌 Connect Server";
+    elBtnConnectLanServer.textContent = state.lanServerHost ? "🔌 Switch Host IP" : "🔌 Connect to Host";
   }
 
   if (elArenaModeBadge) {
-    elArenaModeBadge.textContent = isOnline ? "ONLINE CLOUD" : "OFFLINE LAN";
+    elArenaModeBadge.textContent = isOnline
+      ? "ONLINE CLOUD"
+      : isMainHost
+      ? "👑 MAIN SERVER HOST"
+      : "OFFLINE LAN";
   }
   if (elShareUrlLabel) {
     elShareUrlLabel.textContent = isOnline
       ? "🌐 SHARE ONLINE LOBBY LINK"
-      : "🖥️ SHARE SERVER IP (SAME WI-FI)";
+      : isMainHost
+      ? "👑 YOUR MAIN SERVER HOST IP"
+      : "🖥️ MAIN SERVER HOST IP";
   }
   if (elLobbyLanUrl) {
     if (isOnline) {
       elLobbyLanUrl.textContent = state.lanUrl || `${DEFAULT_CLOUD_ORIGIN}/?room=${state.roomCode}`;
     } else {
-      elLobbyLanUrl.textContent = displayHostIp || "Enter Server IP below";
+      elLobbyLanUrl.textContent = displayHostIp || "Click 'Get Host IP' below";
     }
   }
   if (elHudLanUrl) {
@@ -572,15 +619,21 @@ function syncTransportBadges() {
   }
   if (elHostCrownBadge) {
     elHostCrownBadge.classList.toggle("hidden", !state.isHost);
+    elHostCrownBadge.textContent = isOnline ? "👑 Host" : "👑 Main Server Host";
   }
   if (elLobbyPasscodeHint) {
     if (state.isHost && state.lobby && state.lobby.passcode) {
-      elLobbyPasscodeHint.innerHTML = `You are <strong>Host</strong> • Passcode: <strong style="color:#fde68a">${escapeHtml(
+      elLobbyPasscodeHint.innerHTML = `👑 <strong>${
+        isOnline ? "You are Host" : "You are Main Server Host"
+      }</strong> • Passcode: <strong style="color:#fde68a">${escapeHtml(
         state.lobby.passcode
       )}</strong>`;
     } else if (state.isHost) {
-      elLobbyPasscodeHint.innerHTML =
-        "You are <strong>Host</strong> of this Lobby — invite players or click + Create Lobby anytime";
+      elLobbyPasscodeHint.innerHTML = isOnline
+        ? "👑 <strong>You are the Host</strong> of this Online Lobby — invite players or click + Create Lobby anytime"
+        : `👑 <strong>You are the Main Server Host</strong>${
+            displayHostIp ? ` • Host IP: <strong style="color:#6ee7b7">${escapeHtml(displayHostIp)}</strong>` : ""
+          }`;
     } else {
       elLobbyPasscodeHint.textContent =
         "Create your own Lobby to become Host, or browse/join existing Lobbies";
@@ -649,6 +702,146 @@ async function switchToOnlineLobby() {
   await connectOnline();
 }
 
+async function detectWebRtcLocalIp() {
+  if (typeof RTCPeerConnection === "undefined") return "";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ip) => {
+      if (settled) return;
+      settled = true;
+      resolve(ip || "");
+    };
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel("ip");
+      pc.onicecandidate = (ev) => {
+        const cand = ev?.candidate?.candidate || "";
+        const m = cand.match(/\b((?:192\.168|10|172\.(?:1[6-9]|2\d|3[01]))\.[0-9]{1,3}\.[0-9]{1,3})\b/);
+        if (m && m[1]) {
+          try {
+            pc.close();
+          } catch {}
+          finish(m[1]);
+        }
+      };
+      pc.createOffer()
+        .then((offer) => pc.setLocalDescription(offer))
+        .catch(() => finish(""));
+      setTimeout(() => {
+        try {
+          pc.close();
+        } catch {}
+        finish("");
+      }, 1200);
+    } catch {
+      finish("");
+    }
+  });
+}
+
+async function detectHostIpNow(opts = {}) {
+  const probeUrls = [];
+  if (window.location.protocol === "http:" && !isCloudHostname()) {
+    probeUrls.push(`${window.location.origin}/api/info`);
+  }
+  if (state.lanServerHost) {
+    probeUrls.push(`http://${state.lanServerHost}/api/info`);
+  }
+  probeUrls.push("http://127.0.0.1:8000/api/info");
+  probeUrls.push("http://localhost:8000/api/info");
+
+  const uniqueUrls = [...new Set(probeUrls)];
+  for (const url of uniqueUrls) {
+    try {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), 2200);
+      const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(tId);
+      if (res.ok) {
+        const info = await res.json();
+        if (info && info.server_address) {
+          state.hostServerAddress = info.server_address;
+          if (typeof info.is_local_host_machine === "boolean") {
+            state.isServerOwnerMachine = info.is_local_host_machine;
+          }
+          if (info.main_host_name) {
+            state.mainHostName = info.main_host_name;
+          }
+          syncTransportBadges();
+          if (!opts.silent) {
+            navigator.clipboard?.writeText(info.server_address);
+            showToast(`✓ Host IP Detected & Copied: ${info.server_address}`);
+          }
+          return info;
+        }
+      }
+    } catch {}
+  }
+
+  // Fallback: attempt WebRTC local IP discovery if local server isn't probed yet
+  const rtcIp = await detectWebRtcLocalIp();
+  if (rtcIp) {
+    state.hostServerAddress = `${rtcIp}:8000`;
+    syncTransportBadges();
+    if (!opts.silent) {
+      navigator.clipboard?.writeText(state.hostServerAddress);
+      showToast(`✓ Detected Device LAN IP: ${state.hostServerAddress}`);
+    }
+    return { lan_ip: rtcIp, port: 8000, server_address: state.hostServerAddress };
+  }
+
+  if (!opts.silent) {
+    showToast(
+      "Could not detect a running local Main Server on port 8000 — start 'python run.py --port 8000' on your Host PC/Mac!",
+      "warn"
+    );
+  }
+  return null;
+}
+
+async function establishAsMainServerHost() {
+  state.lanRole = "host";
+  state.pendingEstablishMainServer = true;
+
+  // If already connected over LAN WebSocket, promote immediately!
+  if (state.transport === "lan_ws" && state.ws && state.ws.readyState === WebSocket.OPEN) {
+    await detectHostIpNow({ silent: true });
+    sendWS({ type: "establish_main_server" });
+    syncTransportBadges();
+    return;
+  }
+
+  const info = await detectHostIpNow({ silent: true });
+  const typedRaw = (elLanServerIpInput?.value || elGateLanIpInput?.value || "").trim();
+  const parsedTyped = parseLanAddressInput(typedRaw);
+  const targetHost =
+    info?.server_address ||
+    parsedTyped.hostPort ||
+    (window.location.protocol === "http:" && !isCloudHostname() ? window.location.host : "");
+
+  if (!targetHost) {
+    showToast(
+      "Start 'python run.py --port 8000' on your Host machine first (or type your Host IP) to establish as Main Server!",
+      "warn"
+    );
+    return;
+  }
+
+  if (window.location.protocol === "https:") {
+    const dest = new URL(`http://${targetHost}/`);
+    dest.searchParams.set("network", "lan");
+    dest.searchParams.set("role", "host");
+    dest.searchParams.set("autoconnect", "1");
+    dest.searchParams.set("server", targetHost);
+    if (state.myName) dest.searchParams.set("name", state.myName);
+    showToast(`👑 Establishing Main Server at ${targetHost}...`);
+    window.location.href = dest.toString();
+    return;
+  }
+
+  await connectToManualLanServer(targetHost, "", { silentToast: true, asHost: true });
+}
+
 async function switchToOfflineLanLobby(explicitHostPort = "") {
   stopOnlineTimersAndSocket();
   closeLanSocket();
@@ -669,19 +862,29 @@ async function switchToOfflineLanLobby(explicitHostPort = "") {
   elTopHud.classList.add("hidden");
   elScoreSection.classList.add("hidden");
   elBottomDock.classList.add("hidden");
+  syncTransportBadges();
 
-  // Host running directly on localhost auto-connects and fetches Wi-Fi Server IP to share!
+  // Probe local /api/info so Host IP is immediately ready (and auto-establish if sitting on the Main Server machine!)
+  const info = await detectHostIpNow({ silent: true });
   let targetHost = explicitHostPort;
-  if (!targetHost && isLocalHostMachine() && window.location.protocol === "http:") {
-    targetHost = window.location.host;
+  let autoAsHost = state.lanRole === "host";
+
+  if (!targetHost && window.location.protocol === "http:" && !isCloudHostname()) {
+    if (isLocalHostMachine() || info?.is_local_host_machine) {
+      targetHost = window.location.host;
+      autoAsHost = true;
+    }
   }
 
   if (targetHost) {
-    await connectToManualLanServer(targetHost, state.pendingLanJoinQuery, { silentToast: true });
+    await connectToManualLanServer(targetHost, state.pendingLanJoinQuery, {
+      silentToast: true,
+      asHost: autoAsHost,
+    });
     return;
   }
 
-  // Connector mode: require entering the Host's Server IP address to connect to that lobby!
+  // Connector mode: require entering the Host's Server IP address (or clicking Establish as Main Server)!
   state.lanServerHost = "";
   syncTransportBadges();
 }
@@ -690,10 +893,11 @@ async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
   const parsed = parseLanAddressInput(rawIp);
   const hostPort = parsed.hostPort;
   const joinQuery = String(rawJoinQuery || parsed.room || "").trim();
+  const asHost = Boolean(opts.asHost || state.lanRole === "host");
 
   if (!hostPort) {
     showToast("Enter the Host's Server IP Address (e.g. 192.168.100.150:8000).", "warn");
-    elLanServerIpInput?.focus();
+    (elGateLanIpInput || elLanServerIpInput)?.focus();
     return;
   }
 
@@ -708,11 +912,12 @@ async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
   if (window.location.protocol === "https:") {
     const dest = new URL(`http://${hostPort}/`);
     dest.searchParams.set("network", "lan");
+    if (asHost) dest.searchParams.set("role", "host");
     dest.searchParams.set("autoconnect", "1");
     dest.searchParams.set("server", hostPort);
     if (state.myName) dest.searchParams.set("name", state.myName);
     if (joinQuery) dest.searchParams.set("join", joinQuery);
-    showToast(`Connecting to LAN Server ${hostPort}...`);
+    showToast(`Connecting to Main Server ${hostPort}...`);
     window.location.href = dest.toString();
     return;
   }
@@ -729,12 +934,14 @@ async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
     if (!infoRes.ok) throw new Error("Unreachable");
     const info = await infoRes.json();
     state.hostServerAddress = info.server_address || hostPort;
+    state.isServerOwnerMachine = Boolean(info.is_local_host_machine);
+    if (info.main_host_name) state.mainHostName = info.main_host_name;
   } catch {
     state.connected = false;
     state.lanServerHost = "";
     syncTransportBadges();
     showToast(
-      `Cannot reach LAN server at ${hostPort}. Ensure both devices are on the same Wi-Fi network and the server IP is running!`,
+      `Cannot reach Main Server at ${hostPort}. Ensure both devices are on the same Wi-Fi network and the Host IP is correct!`,
       "error"
     );
     return;
@@ -742,8 +949,17 @@ async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
 
   sessionStorage.setItem(STORAGE_LAN_VERIFIED_HOST_KEY, hostPort);
   state.lanServerHost = hostPort;
+  if (asHost) {
+    state.lanRole = "host";
+    state.pendingEstablishMainServer = true;
+  } else {
+    state.lanRole = "connector";
+  }
   if (elLanServerIpInput) {
     elLanServerIpInput.value = state.hostServerAddress || hostPort;
+  }
+  if (elGateLanIpInput) {
+    elGateLanIpInput.value = state.hostServerAddress || hostPort;
   }
   if (joinQuery) {
     state.pendingLanJoinQuery = joinQuery;
@@ -751,7 +967,11 @@ async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
   syncTransportBadges();
   connectWS();
   if (!opts.silentToast) {
-    showToast(`✓ Connected to LAN Server ${hostPort}!`);
+    showToast(
+      asHost
+        ? `👑 Established Main Server! Host IP: ${state.hostServerAddress || hostPort}`
+        : `✓ Connected to Main Server ${hostPort}!`
+    );
   }
 }
 
@@ -830,6 +1050,7 @@ function connectWS() {
   if (state.token) params.set("token", state.token);
   if (state.myName) params.set("name", state.myName);
   if (state.roomCode) params.set("room", state.roomCode);
+  if (state.lanRole === "host") params.set("role", "host");
 
   const ws = new WebSocket(`${proto}//${state.lanServerHost}/ws?${params.toString()}`);
   state.ws = ws;
@@ -1966,7 +2187,10 @@ function handleServerMessage(msg, opts = {}) {
     }
     if (msg.server_address && state.transport !== "online") {
       state.hostServerAddress = msg.server_address;
-      if (elLanServerIpInput && (!elLanServerIpInput.value || isLocalHostMachine())) {
+      if (typeof msg.is_server_owner === "boolean") {
+        state.isServerOwnerMachine = msg.is_server_owner;
+      }
+      if (elLanServerIpInput && (!elLanServerIpInput.value || state.isHost)) {
         elLanServerIpInput.value = msg.server_address;
       }
     }
@@ -1986,6 +2210,12 @@ function handleServerMessage(msg, opts = {}) {
     resetPlayerChat(msg.chat_history || [], msg.chat_scope || "Lobby Chat");
     resetBattleLogs(msg.battle_logs || []);
 
+    if (state.transport !== "online" && state.pendingEstablishMainServer) {
+      state.pendingEstablishMainServer = false;
+      if (!msg.is_host) {
+        sendWS({ type: "establish_main_server" });
+      }
+    }
     if (state.transport !== "online" && state.pendingLanJoinQuery) {
       const joinQ = state.pendingLanJoinQuery;
       state.pendingLanJoinQuery = "";
@@ -1997,6 +2227,9 @@ function handleServerMessage(msg, opts = {}) {
     state.lobby = msg;
     if (msg.server_address && state.transport !== "online") {
       state.hostServerAddress = msg.server_address;
+    }
+    if (msg.main_host_name !== undefined && state.transport !== "online") {
+      state.mainHostName = msg.main_host_name || "";
     }
     if (msg.room_code && msg.room_code !== state.roomCode) {
       state.roomCode = msg.room_code;
@@ -2338,10 +2571,16 @@ function renderLobbyState() {
       statusRight = `<span class="ready-pill wait">${compactMobile ? "⏳" : "⏳ NOT READY"}</span>`;
     }
 
+    const hostLabelText =
+      state.transport === "online"
+        ? compactMobile
+          ? "👑"
+          : "👑 HOST"
+        : compactMobile
+        ? "👑 MAIN"
+        : "👑 MAIN SERVER HOST";
     const hostTag = p.is_host
-      ? `<span class="ai-tag" style="background:#eab30833;border-color:#eab308;color:#fde047">${
-          compactMobile ? "👑" : "👑 HOST"
-        }</span>`
+      ? `<span class="ai-tag" style="background:#eab30833;border-color:#eab308;color:#fde047">${hostLabelText}</span>`
       : "";
 
     row.innerHTML = `
@@ -2550,21 +2789,40 @@ if (elBtnNetworkOffline) {
 if (elBtnSwitchOnlineFromGate) {
   elBtnSwitchOnlineFromGate.onclick = () => switchToOnlineLobby();
 }
-if (elBtnFocusLanIpInput) {
-  elBtnFocusLanIpInput.onclick = () => elLanServerIpInput?.focus();
+if (elBtnEstablishMainServerBar) {
+  elBtnEstablishMainServerBar.onclick = () => establishAsMainServerHost();
+}
+if (elBtnEstablishMainServerGate) {
+  elBtnEstablishMainServerGate.onclick = () => establishAsMainServerHost();
+}
+if (elBtnGetHostIp) {
+  elBtnGetHostIp.onclick = () => detectHostIpNow({ silent: false });
+}
+if (elBtnDetectHostIpGate) {
+  elBtnDetectHostIpGate.onclick = () => detectHostIpNow({ silent: false });
+}
+if (elGateConnectForm) {
+  elGateConnectForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    state.lanRole = "connector";
+    const entered = elGateLanIpInput?.value || "";
+    if (elLanServerIpInput) elLanServerIpInput.value = entered;
+    connectToManualLanServer(entered, elLanServerRoomInput?.value || "");
+  });
 }
 if (elBtnCopyHostIp) {
   elBtnCopyHostIp.onclick = () => {
     const ip = state.hostServerAddress || state.lanServerHost;
     if (ip) {
       navigator.clipboard?.writeText(ip);
-      showToast(`Copied Host Server IP: ${ip}`);
+      showToast(`Copied Main Server Host IP: ${ip}`);
     }
   };
 }
 if (elLanConnectForm) {
   elLanConnectForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    state.lanRole = "connector";
     connectToManualLanServer(
       elLanServerIpInput?.value || "",
       elLanServerRoomInput?.value || ""
@@ -2572,7 +2830,10 @@ if (elLanConnectForm) {
   });
 }
 if (elBtnDisconnectLanServer) {
-  elBtnDisconnectLanServer.onclick = () => disconnectFromLanServer();
+  elBtnDisconnectLanServer.onclick = () => {
+    state.lanRole = "";
+    disconnectFromLanServer();
+  };
 }
 document.getElementById("btnCopyLanHud").onclick = copyLanUrl;
 

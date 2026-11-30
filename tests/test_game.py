@@ -898,13 +898,25 @@ class PolyRealmsTests(unittest.TestCase):
             return responses[0]["status"], hdr_map, body
 
         async def run_checks() -> None:
-            # 1. Same-network LAN client querying /api/info gets server_address + CORS header
+            # 1. Same-network LAN connector querying /api/info gets server_address + is_local_host_machine=False
             st_info, hdr_info, body_info = await call_http("GET", "/api/info", "192.168.100.205")
             self.assertEqual(st_info, 200)
             self.assertEqual(hdr_info.get("access-control-allow-origin"), "*")
+            self.assertEqual(hdr_info.get("access-control-allow-private-network"), "true")
             parsed_info = json.loads(body_info.decode("utf-8"))
             self.assertIn("server_address", parsed_info)
             self.assertTrue(parsed_info["server_address"].endswith(":8000"))
+            self.assertFalse(parsed_info["is_local_host_machine"])
+
+            # 1B. Host machine itself (127.0.0.1 or server's own LAN IP) gets is_local_host_machine=True!
+            st_host, _, body_host = await call_http("GET", "/api/info", "127.0.0.1")
+            self.assertEqual(st_host, 200)
+            parsed_host = json.loads(body_host.decode("utf-8"))
+            self.assertTrue(parsed_host["is_local_host_machine"])
+            own_lan_ip = parsed_host["lan_ip"]
+            if own_lan_ip and own_lan_ip != "127.0.0.1":
+                _, _, body_own_ip = await call_http("GET", "/api/info", own_lan_ip)
+                self.assertTrue(json.loads(body_own_ip.decode("utf-8"))["is_local_host_machine"])
 
             # 2. Cross-origin OPTIONS preflight to /api/online/connect from local client succeeds with CORS
             st_opt, hdr_opt, _ = await call_http("OPTIONS", "/api/online/connect", "203.0.113.77")

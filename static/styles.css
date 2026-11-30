@@ -1113,6 +1113,52 @@ html, body, #app {
   flex: 1;
 }
 
+.lan-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 0.75rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  border: 2px solid #475c82;
+}
+
+.lan-role-pill.host-main {
+  background: linear-gradient(135deg, rgba(234, 179, 8, 0.32), rgba(146, 64, 14, 0.55));
+  border-color: #facc15;
+  color: #fef08a;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.25);
+}
+
+.lan-role-pill.connector {
+  background: rgba(14, 116, 144, 0.32);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.lan-role-pill.neutral {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: #64748b;
+  color: #cbd5e1;
+}
+
+.gold-host-btn {
+  background: linear-gradient(180deg, #f59e0b, #b45309);
+  border: 2px solid #fde047;
+  box-shadow: 0 3px 0 #020617, inset 1px 1px 0 rgba(255, 255, 255, 0.35);
+  color: #fffbeb;
+  padding: 8px 13px;
+  font-size: 0.8rem;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.gold-host-btn:hover {
+  background: linear-gradient(180deg, #fbbf24, #d97706);
+}
+
 .lan-conn-pill {
   display: inline-flex;
   align-items: center;
@@ -1139,17 +1185,17 @@ html, body, #app {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: rgba(16, 185, 129, 0.16);
+  background: rgba(16, 185, 129, 0.2);
   border: 2px solid #34d399;
   color: #ecfdf5;
-  padding: 2px 8px;
-  font-size: 0.75rem;
-  font-weight: 800;
+  padding: 3px 9px;
+  font-size: 0.78rem;
+  font-weight: 900;
   cursor: pointer;
 }
 
 .host-ip-pill:hover {
-  background: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.32);
 }
 
 .lan-connect-controls {
@@ -1191,53 +1237,131 @@ html, body, #app {
 }
 
 .offline-connect-gate {
+  padding: 4px 0;
+}
+
+.offline-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.offline-role-card {
   background: rgba(11, 20, 38, 0.94);
-  border: 2px dashed #34d399;
-  padding: 20px 18px;
+  border: 2px solid #334155;
+  box-shadow: 0 4px 0 #020617;
+  padding: 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.offline-role-card.host-role-card {
+  border-color: #f59e0b;
+  background: linear-gradient(145deg, rgba(69, 26, 3, 0.36), rgba(11, 20, 38, 0.96));
+}
+
+.offline-role-card.connector-role-card {
+  border-color: #34d399;
+  background: linear-gradient(145deg, rgba(6, 78, 59, 0.32), rgba(11, 20, 38, 0.96));
+}
+
+.role-card-top {
   display: flex;
   align-items: center;
-  gap: 16px;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
-.offline-gate-icon {
-  font-size: 2.2rem;
-  flex-shrink: 0;
-}
-
-.offline-gate-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1;
-  min-width: 220px;
-}
-
-.offline-gate-body h3 {
-  font-size: 1.05rem;
+.role-chip {
+  padding: 2px 8px;
+  font-size: 0.7rem;
   font-weight: 900;
-  color: #ecfdf5;
+  letter-spacing: 0.06em;
+  border: 1px solid currentColor;
 }
 
-.offline-gate-body p {
-  font-size: 0.82rem;
+.role-chip.host-chip {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde047;
+}
+
+.role-chip.connector-chip {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.role-sub-chip {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #94a3b8;
+  letter-spacing: 0.06em;
+}
+
+.offline-role-card h3 {
+  font-size: 1.02rem;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.offline-role-card p {
+  font-size: 0.8rem;
   color: #cbd5e1;
-  line-height: 1.45;
+  line-height: 1.42;
 }
 
-.offline-gate-body code {
+.offline-role-card code {
   background: rgba(16, 185, 129, 0.18);
   border: 1px solid rgba(52, 211, 153, 0.45);
   color: #a7f3d0;
-  padding: 1px 6px;
+  padding: 1px 5px;
   font-weight: 800;
+}
+
+.gate-host-ip-box {
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+}
+
+.gate-host-ip-box strong {
+  color: #fde047;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86rem;
+}
+
+.gate-connect-form {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gate-connect-form input {
+  flex: 1 1 180px;
+  min-width: 0;
+  background: #0f1f2e;
+  border: 2px solid #34d399;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45);
+  padding: 7px 9px;
+  color: var(--text-main);
+  font-size: 0.8rem;
+  font-weight: 800;
+  outline: none;
 }
 
 .offline-gate-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 4px;
+  margin-top: auto;
 }
 
 .lobby-connected-body {
@@ -3097,7 +3221,8 @@ html, body, #app {
   .tribe-grid,
   .settings-grid,
   .hero-cards-grid,
-  .network-mode-bar {
+  .network-mode-bar,
+  .offline-role-grid {
     grid-template-columns: 1fr;
     gap: 8px;
   }
