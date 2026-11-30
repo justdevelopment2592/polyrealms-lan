@@ -856,6 +856,67 @@ class PolyRealmsTests(unittest.TestCase):
         eng._update_trade_networks()
         self.assertIsNone(eng.grid[1][3].territory_owner)
 
+    def test_cors_online_switch_and_lan_server_info(self) -> None:
+        import json
+
+        async def call_http(method: str, path: str, client_ip: str, origin: str = "http://localhost:8000") -> Any:
+            sent = False
+            responses: List[Dict[str, Any]] = []
+
+            async def receive() -> Dict[str, Any]:
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(message: Dict[str, Any]) -> None:
+                responses.append(message)
+
+            headers = [(b"host", b"192.168.100.150:8000"), (b"origin", origin.encode("utf-8"))]
+            if method == "OPTIONS":
+                headers.append((b"access-control-request-method", b"POST"))
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": method,
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode("utf-8"),
+                "query_string": b"",
+                "headers": headers,
+                "client": (client_ip, 50000),
+                "server": ("192.168.100.150", 8000),
+            }
+            await app(scope, receive, send)
+            hdr_map = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in responses[0].get("headers", [])
+            }
+            body = b"".join(m.get("body", b"") for m in responses if m["type"] == "http.response.body")
+            return responses[0]["status"], hdr_map, body
+
+        async def run_checks() -> None:
+            # 1. Same-network LAN client querying /api/info gets server_address + CORS header
+            st_info, hdr_info, body_info = await call_http("GET", "/api/info", "192.168.100.205")
+            self.assertEqual(st_info, 200)
+            self.assertEqual(hdr_info.get("access-control-allow-origin"), "*")
+            parsed_info = json.loads(body_info.decode("utf-8"))
+            self.assertIn("server_address", parsed_info)
+            self.assertTrue(parsed_info["server_address"].endswith(":8000"))
+
+            # 2. Cross-origin OPTIONS preflight to /api/online/connect from local client succeeds with CORS
+            st_opt, hdr_opt, _ = await call_http("OPTIONS", "/api/online/connect", "203.0.113.77")
+            self.assertEqual(st_opt, 200)
+            self.assertEqual(hdr_opt.get("access-control-allow-origin"), "*")
+
+            # 3. Non-LAN public IP trying to access offline LAN /api/info is still blocked (403)
+            st_block, _, _ = await call_http("GET", "/api/info", "203.0.113.77")
+            self.assertEqual(st_block, 403)
+
+        asyncio.run(run_checks())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -406,6 +407,7 @@ class LANGameServer:
             "in_game": viewer.current_game_id is not None and viewer.current_game_id in self.games,
             "current_game_id": viewer.current_game_id,
             "lan_url": self.lan_url(room.room_code),
+            "server_address": f"{detect_lan_ip()}:{self.port}",
             "settings": room.settings,
             "players": players_list,
             "saved_games": self._serialize_saved_games_for(viewer),
@@ -917,6 +919,8 @@ def _allow_request_origin(client_host: Optional[str], path: str = "") -> bool:
 
 @app.middleware("http")
 async def enforce_lan_only(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
     client_host = request.client.host if request.client else None
     if not _allow_request_origin(client_host, request.url.path):
         return JSONResponse(
@@ -926,11 +930,23 @@ async def enforce_lan_only(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
 @app.get("/api/info")
 async def api_info():
+    lan_ip = detect_lan_ip()
     return {
         "lan_url": game_server.lan_url(),
-        "lan_ip": detect_lan_ip(),
+        "lan_ip": lan_ip,
+        "port": game_server.port,
+        "server_address": f"{lan_ip}:{game_server.port}",
         "active_matches": len(game_server.games),
         "players_online": sum(1 for s in game_server.sessions.values() if s.ws is not None),
     }
@@ -993,6 +1009,7 @@ async def websocket_endpoint(ws: WebSocket):
             "is_host": sess.is_host,
             "spectator": sess.spectator,
             "lan_url": game_server.lan_url(rm.room_code),
+            "server_address": f"{detect_lan_ip()}:{game_server.port}",
             "catalog": {
                 "tribes": TRIBES,
                 "heroes": HEROES,

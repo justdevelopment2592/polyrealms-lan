@@ -1004,6 +1004,249 @@ html, body, #app {
   font-weight: 700;
 }
 
+/* Online vs Offline LAN Network Switcher & Manual Server IP Bar */
+.network-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.network-mode-btn {
+  background: rgba(11, 20, 38, 0.88);
+  border: 2px solid #2e4266;
+  box-shadow: 0 3px 0 #020617;
+  padding: 9px 13px;
+  color: var(--text-main);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  min-width: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.network-mode-btn:hover {
+  border-color: #60a5fa;
+  background: rgba(23, 37, 68, 0.94);
+}
+
+.network-mode-btn.active.online-active {
+  background: linear-gradient(135deg, rgba(29, 78, 216, 0.42), rgba(15, 23, 42, 0.96));
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 3px 0 #020617;
+}
+
+.network-mode-btn.active.offline-active {
+  background: linear-gradient(135deg, rgba(6, 95, 70, 0.48), rgba(15, 23, 42, 0.96));
+  border-color: #34d399;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35), 0 3px 0 #020617;
+}
+
+.net-mode-icon {
+  font-size: 1.35rem;
+  flex-shrink: 0;
+}
+
+.net-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.net-mode-text strong {
+  font-size: 0.9rem;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.net-mode-text small {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.net-mode-pill {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #475c82;
+  color: #94a3b8;
+  padding: 2px 7px;
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.network-mode-btn.active.online-active .net-mode-pill {
+  background: rgba(37, 99, 235, 0.35);
+  border-color: #60a5fa;
+  color: #dbeafe;
+}
+
+.network-mode-btn.active.offline-active .net-mode-pill {
+  background: rgba(5, 150, 105, 0.35);
+  border-color: #34d399;
+  color: #d1fae5;
+}
+
+.lan-server-connect-bar {
+  background: rgba(8, 28, 36, 0.92);
+  border: 2px solid #10b981;
+  box-shadow: 0 3px 0 #020617;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lan-connect-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 200px;
+  flex: 1;
+}
+
+.lan-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 0.74rem;
+  font-weight: 900;
+  border: 2px solid #475c82;
+}
+
+.lan-conn-pill.connected {
+  background: rgba(5, 150, 105, 0.25);
+  border-color: #34d399;
+  color: #d1fae5;
+}
+
+.lan-conn-pill.disconnected {
+  background: rgba(217, 119, 6, 0.22);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+.host-ip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 2px solid #34d399;
+  color: #ecfdf5;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.host-ip-pill:hover {
+  background: rgba(16, 185, 129, 0.28);
+}
+
+.lan-connect-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#lanServerIpInput {
+  width: 220px;
+  max-width: 100%;
+  background: #0f1f2e;
+  border: 2px solid #34d399;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45);
+  padding: 6px 9px;
+  color: var(--text-main);
+  font-size: 0.8rem;
+  font-weight: 800;
+  outline: none;
+}
+
+#lanServerRoomInput {
+  width: 138px;
+  max-width: 100%;
+  background: #16223b;
+  border: 2px solid #475c82;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45);
+  padding: 6px 8px;
+  color: var(--text-main);
+  font-size: 0.78rem;
+  font-weight: 700;
+  outline: none;
+}
+
+#lanServerIpInput:focus,
+#lanServerRoomInput:focus {
+  border-color: var(--px-border-cyan);
+}
+
+.offline-connect-gate {
+  background: rgba(11, 20, 38, 0.94);
+  border: 2px dashed #34d399;
+  padding: 20px 18px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.offline-gate-icon {
+  font-size: 2.2rem;
+  flex-shrink: 0;
+}
+
+.offline-gate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.offline-gate-body h3 {
+  font-size: 1.05rem;
+  font-weight: 900;
+  color: #ecfdf5;
+}
+
+.offline-gate-body p {
+  font-size: 0.82rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.offline-gate-body code {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  padding: 1px 6px;
+  font-weight: 800;
+}
+
+.offline-gate-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.lobby-connected-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 /* Cloud Room Switcher & Session Recovery Strip */
 .cloud-session-bar {
   display: grid;
@@ -2853,9 +3096,21 @@ html, body, #app {
   .mode-tabs,
   .tribe-grid,
   .settings-grid,
-  .hero-cards-grid {
+  .hero-cards-grid,
+  .network-mode-bar {
     grid-template-columns: 1fr;
     gap: 8px;
+  }
+
+  .lan-connect-controls {
+    width: 100%;
+  }
+
+  #lanServerIpInput,
+  #lanServerRoomInput {
+    flex: 1 1 140px;
+    width: auto;
+    min-width: 0;
   }
 
   .mode-tab {

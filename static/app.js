@@ -8,20 +8,77 @@
 
 import { IsoRenderer } from "./renderer/IsoRenderer.js";
 
+const DEFAULT_CLOUD_ORIGIN = "https://polyrealms.just-developer.online";
 const STORAGE_TOKEN_KEY = "polyrealms_lan_token";
+const STORAGE_ONLINE_TOKEN_KEY = "polyrealms_online_token";
 const STORAGE_NAME_KEY = "polyrealms_lan_name";
 const STORAGE_ROOM_KEY = "polyrealms_room_code";
+const STORAGE_ONLINE_ROOM_KEY = "polyrealms_online_room_code";
 const STORAGE_RECOVERY_KEY = "polyrealms_recovery_code";
+const STORAGE_ONLINE_RECOVERY_KEY = "polyrealms_online_recovery_code";
+const STORAGE_LAN_RECOVERY_KEY = "polyrealms_lan_recovery_code";
+const STORAGE_LAN_VERIFIED_HOST_KEY = "polyrealms_lan_verified_host";
 
-function readInitialRoomCode() {
-  const q = new URLSearchParams(window.location.search).get("room");
-  const raw = q || localStorage.getItem(STORAGE_ROOM_KEY) || "ARENA1";
-  const cleaned = String(raw).replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 10);
+function isCloudHostname(hostname = window.location.hostname) {
+  return (
+    hostname === "polyrealms.just-developer.online" ||
+    hostname.endsWith(".vercel.app") ||
+    hostname.endsWith(".just-developer.online")
+  );
+}
+
+function isLocalHostMachine(hostname = window.location.hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function cleanRoomStr(raw) {
+  const cleaned = String(raw || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 10);
   return cleaned || "ARENA1";
 }
 
+function readInitialRoomCode() {
+  const q = new URLSearchParams(window.location.search).get("room");
+  if (q) return cleanRoomStr(q);
+  const storeKey = isCloudHostname() ? STORAGE_ONLINE_ROOM_KEY : STORAGE_ROOM_KEY;
+  return cleanRoomStr(localStorage.getItem(storeKey) || localStorage.getItem(STORAGE_ROOM_KEY));
+}
+
+function parseLanAddressInput(rawInput) {
+  let raw = String(rawInput || "").trim();
+  if (!raw) return { hostPort: "", room: "" };
+  let extractedRoom = "";
+  try {
+    const withProto = /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+    const u = new URL(withProto);
+    const host = u.hostname;
+    const port = u.port || "8000";
+    extractedRoom = u.searchParams.get("room") || "";
+    if (!host) return { hostPort: "", room: "" };
+    return {
+      hostPort: `${host}:${port}`,
+      room: extractedRoom.trim(),
+    };
+  } catch {
+    raw = raw.replace(/^[a-z]+:\/\//i, "").split("/")[0].trim();
+    if (!raw) return { hostPort: "", room: "" };
+    const hostPort = raw.includes(":") ? raw : `${raw}:8000`;
+    return { hostPort, room: "" };
+  }
+}
+
+const initialUrlParams = new URLSearchParams(window.location.search);
+if (initialUrlParams.get("name")) {
+  const passedName = initialUrlParams.get("name").trim().slice(0, 20);
+  if (passedName) localStorage.setItem(STORAGE_NAME_KEY, passedName);
+}
+
 const state = {
-  transport: "lan_ws", // "lan_ws" | "online"
+  transport: isCloudHostname() ? "online" : "lan_ws", // "lan_ws" | "online"
+  onlineApiBase: isCloudHostname() ? "" : DEFAULT_CLOUD_ORIGIN,
+  lanServerHost: "", // e.g. "192.168.100.150:8000" when connected to a LAN server
+  hostServerAddress: "", // Real Wi-Fi IP:port reported by the LAN server for sharing
+  lanAutoReconnect: false,
+  pendingLanJoinQuery: initialUrlParams.get("join") || "",
   ws: null,
   rtSocket: null,
   rtHeartbeatTimer: null,
@@ -36,6 +93,31 @@ const state = {
   supabaseUrl: "",
   supabaseAnonKey: "",
   roomCode: readInitialRoomCode(),
+  onlineRoomCode: cleanRoomStr(
+    initialUrlParams.get("room") ||
+      localStorage.getItem(STORAGE_ONLINE_ROOM_KEY) ||
+      (isCloudHostname() ? localStorage.getItem(STORAGE_ROOM_KEY) : "") ||
+      "ARENA1"
+  ),
+  lanRoomCode: cleanRoomStr(
+    initialUrlParams.get("room") || localStorage.getItem(STORAGE_ROOM_KEY) || "ARENA1"
+  ),
+  onlineToken:
+    localStorage.getItem(STORAGE_ONLINE_TOKEN_KEY) ||
+    (isCloudHostname() ? localStorage.getItem(STORAGE_TOKEN_KEY) : "") ||
+    "",
+  lanToken:
+    sessionStorage.getItem(STORAGE_TOKEN_KEY) ||
+    (!isCloudHostname() ? localStorage.getItem(STORAGE_TOKEN_KEY) : "") ||
+    "",
+  onlineRecoveryCode:
+    localStorage.getItem(STORAGE_ONLINE_RECOVERY_KEY) ||
+    (isCloudHostname() ? localStorage.getItem(STORAGE_RECOVERY_KEY) : "") ||
+    "",
+  lanRecoveryCode:
+    localStorage.getItem(STORAGE_LAN_RECOVERY_KEY) ||
+    (!isCloudHostname() ? localStorage.getItem(STORAGE_RECOVERY_KEY) : "") ||
+    "",
   recoveryCode: localStorage.getItem(STORAGE_RECOVERY_KEY) || "",
   connected: false,
   token:
@@ -119,6 +201,24 @@ const elLobbyOverlay = document.getElementById("lobbyOverlay");
 const elLobbyLanUrl = document.getElementById("lobbyLanUrl");
 const elArenaModeBadge = document.getElementById("arenaModeBadge");
 const elShareUrlLabel = document.getElementById("shareUrlLabel");
+const elBtnNetworkOnline = document.getElementById("btnNetworkOnline");
+const elBtnNetworkOffline = document.getElementById("btnNetworkOffline");
+const elOnlineActivePill = document.getElementById("onlineActivePill");
+const elOfflineActivePill = document.getElementById("offlineActivePill");
+const elLanServerConnectBar = document.getElementById("lanServerConnectBar");
+const elLanConnStatusBadge = document.getElementById("lanConnStatusBadge");
+const elBtnCopyHostIp = document.getElementById("btnCopyHostIp");
+const elHostServerIpLabel = document.getElementById("hostServerIpLabel");
+const elLanConnectHint = document.getElementById("lanConnectHint");
+const elLanConnectForm = document.getElementById("lanConnectForm");
+const elLanServerIpInput = document.getElementById("lanServerIpInput");
+const elLanServerRoomInput = document.getElementById("lanServerRoomInput");
+const elBtnConnectLanServer = document.getElementById("btnConnectLanServer");
+const elBtnDisconnectLanServer = document.getElementById("btnDisconnectLanServer");
+const elOfflineConnectGate = document.getElementById("offlineConnectGate");
+const elBtnFocusLanIpInput = document.getElementById("btnFocusLanIpInput");
+const elBtnSwitchOnlineFromGate = document.getElementById("btnSwitchOnlineFromGate");
+const elLobbyConnectedBody = document.getElementById("lobbyConnectedBody");
 const elRoomControlCard = document.getElementById("roomControlCard");
 const elActiveLobbyNameBadge = document.getElementById("activeLobbyNameBadge");
 const elActiveRoomBadge = document.getElementById("activeRoomBadge");
@@ -308,6 +408,44 @@ function showToast(text, level = "info") {
 }
 
 // ---------------- Dual Transport: Local LAN WebSocket & Cloud Vercel + Supabase Realtime ----------------
+function onlineEndpoint(path) {
+  return `${state.onlineApiBase || ""}${path}`;
+}
+
+function stopOnlineTimersAndSocket() {
+  if (state.onlineSyncTimer) {
+    clearInterval(state.onlineSyncTimer);
+    state.onlineSyncTimer = null;
+  }
+  if (state.outboxFlushTimer) {
+    clearTimeout(state.outboxFlushTimer);
+    state.outboxFlushTimer = null;
+  }
+  if (state.rtSocket) {
+    try {
+      state.rtSocket.onclose = null;
+      state.rtSocket.close();
+    } catch {}
+    state.rtSocket = null;
+  }
+  if (state.rtHeartbeatTimer) {
+    clearInterval(state.rtHeartbeatTimer);
+    state.rtHeartbeatTimer = null;
+  }
+}
+
+function closeLanSocket() {
+  state.lanAutoReconnect = false;
+  if (state.ws) {
+    try {
+      state.ws.onclose = null;
+      state.ws.onerror = null;
+      state.ws.close();
+    } catch {}
+    state.ws = null;
+  }
+}
+
 function syncRoomUrlBar(roomCode) {
   try {
     const urlObj = new URL(window.location.href);
@@ -325,14 +463,100 @@ function syncRoomUrlBar(roomCode) {
 
 function syncTransportBadges() {
   const isOnline = state.transport === "online";
+  const lanReady = !isOnline && Boolean(state.lanServerHost) && state.connected;
+  const showLanGate = !isOnline && !state.lanServerHost;
+
+  if (elBtnNetworkOnline) {
+    elBtnNetworkOnline.classList.toggle("active", isOnline);
+    elBtnNetworkOnline.classList.toggle("online-active", isOnline);
+  }
+  if (elBtnNetworkOffline) {
+    elBtnNetworkOffline.classList.toggle("active", !isOnline);
+    elBtnNetworkOffline.classList.toggle("offline-active", !isOnline);
+  }
+  if (elOnlineActivePill) {
+    elOnlineActivePill.textContent = isOnline ? "ACTIVE" : "ANYTIME";
+  }
+  if (elOfflineActivePill) {
+    elOfflineActivePill.textContent = !isOnline
+      ? lanReady
+        ? "CONNECTED"
+        : "ENTER IP"
+      : "SAME IP";
+  }
+
+  if (elLanServerConnectBar) {
+    elLanServerConnectBar.classList.toggle("hidden", isOnline);
+  }
+  if (elOfflineConnectGate) {
+    elOfflineConnectGate.classList.toggle("hidden", !showLanGate);
+  }
+  if (elLobbyConnectedBody) {
+    elLobbyConnectedBody.classList.toggle("hidden", showLanGate);
+  }
+
+  const displayHostIp = state.hostServerAddress || state.lanServerHost || "";
+  if (elLanConnStatusBadge) {
+    if (lanReady) {
+      elLanConnStatusBadge.textContent = `🟢 Connected: ${state.lanServerHost}`;
+      elLanConnStatusBadge.className = "lan-conn-pill connected";
+    } else if (!isOnline && state.lanServerHost) {
+      elLanConnStatusBadge.textContent = `⏳ Connecting: ${state.lanServerHost}...`;
+      elLanConnStatusBadge.className = "lan-conn-pill disconnected";
+    } else {
+      elLanConnStatusBadge.textContent = "🟠 Disconnected — Enter Server IP";
+      elLanConnStatusBadge.className = "lan-conn-pill disconnected";
+    }
+  }
+  if (elBtnCopyHostIp) {
+    const showIpPill = !isOnline && Boolean(displayHostIp);
+    elBtnCopyHostIp.classList.toggle("hidden", !showIpPill);
+    if (elHostServerIpLabel && displayHostIp) {
+      elHostServerIpLabel.textContent = displayHostIp;
+    }
+  }
+  if (elLanConnectHint) {
+    if (!isOnline && isLocalHostMachine() && displayHostIp) {
+      elLanConnectHint.innerHTML = `Share Server IP <strong style="color:#6ee7b7">${escapeHtml(
+        displayHostIp
+      )}</strong> with players on the same Wi-Fi — connectors enter this IP to join your Offline Lobby.`;
+    } else if (lanReady) {
+      elLanConnectHint.innerHTML = `Connected to same-network server <strong style="color:#6ee7b7">${escapeHtml(
+        state.lanServerHost
+      )}</strong>. Enter another IP anytime to switch servers.`;
+    } else {
+      elLanConnectHint.textContent =
+        "Same Wi-Fi network required — enter the Host's Server IP address (e.g. 192.168.100.150:8000) to connect to that lobby.";
+    }
+  }
+  if (elBtnDisconnectLanServer) {
+    elBtnDisconnectLanServer.classList.toggle("hidden", isOnline || !state.lanServerHost);
+  }
+  if (elBtnConnectLanServer) {
+    elBtnConnectLanServer.textContent = state.lanServerHost ? "🔌 Switch IP" : "🔌 Connect Server";
+  }
+
   if (elArenaModeBadge) {
-    elArenaModeBadge.textContent = isOnline ? "ONLINE CLOUD" : "LAN ARENA";
+    elArenaModeBadge.textContent = isOnline ? "ONLINE CLOUD" : "OFFLINE LAN";
   }
   if (elShareUrlLabel) {
     elShareUrlLabel.textContent = isOnline
       ? "🌐 SHARE ONLINE LOBBY LINK"
-      : "📡 SHARE LAN LOBBY LINK";
+      : "🖥️ SHARE SERVER IP (SAME WI-FI)";
   }
+  if (elLobbyLanUrl) {
+    if (isOnline) {
+      elLobbyLanUrl.textContent = state.lanUrl || `${DEFAULT_CLOUD_ORIGIN}/?room=${state.roomCode}`;
+    } else {
+      elLobbyLanUrl.textContent = displayHostIp || "Enter Server IP below";
+    }
+  }
+  if (elHudLanUrl) {
+    elHudLanUrl.textContent = isOnline
+      ? state.lanUrl || DEFAULT_CLOUD_ORIGIN
+      : displayHostIp || state.lanUrl;
+  }
+
   if (elActiveLobbyNameBadge) {
     elActiveLobbyNameBadge.textContent =
       (state.lobby && state.lobby.lobby_name) ||
@@ -362,13 +586,215 @@ function syncTransportBadges() {
         "Create your own Lobby to become Host, or browse/join existing Lobbies";
     }
   }
-  if (elMyRecoveryCodeLabel && state.recoveryCode) {
-    elMyRecoveryCodeLabel.textContent = state.recoveryCode;
+  if (elMyRecoveryCodeLabel) {
+    elMyRecoveryCodeLabel.textContent = state.recoveryCode || "PR-••••••";
   }
 }
 
-async function bootConnection() {
+async function switchToOnlineLobby() {
+  closeLanSocket();
+  stopOnlineTimersAndSocket();
+
+  state.transport = "online";
+  state.game = null;
+  state.lobby = null;
+  state.selection = null;
+  state.actionOutbox = [];
+  state.lastServerSeq = 0;
+  state.connected = false;
+  state.token = state.onlineToken;
+  state.roomCode = state.onlineRoomCode || "ARENA1";
+  state.recoveryCode = state.onlineRecoveryCode || "";
+
+  elLobbyOverlay.classList.remove("hidden");
+  elTopHud.classList.add("hidden");
+  elScoreSection.classList.add("hidden");
+  elBottomDock.classList.add("hidden");
   syncTransportBadges();
+
+  // Resolve Online Cloud API endpoint (same-origin on cloud, or global polyrealms.just-developer.online from local!)
+  const candidates = isCloudHostname() ? [""] : [DEFAULT_CLOUD_ORIGIN, ""];
+  let resolved = false;
+  for (const base of candidates) {
+    try {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), 4000);
+      const res = await fetch(
+        `${base}/api/config?room=${encodeURIComponent(state.roomCode)}`,
+        { cache: "no-store", signal: ctrl.signal }
+      );
+      clearTimeout(tId);
+      if (res.ok) {
+        const cfg = await res.json();
+        state.onlineApiBase = base;
+        state.supabaseUrl = cfg.supabase_url || "";
+        state.supabaseAnonKey = cfg.supabase_anon_key || "";
+        if (cfg.share_url) {
+          state.lanUrl = cfg.share_url;
+        } else {
+          state.lanUrl = `${DEFAULT_CLOUD_ORIGIN}/?room=${state.roomCode}`;
+        }
+        resolved = true;
+        break;
+      }
+    } catch {}
+  }
+
+  if (!resolved) {
+    state.onlineApiBase = isCloudHostname() ? "" : DEFAULT_CLOUD_ORIGIN;
+    state.lanUrl = `${DEFAULT_CLOUD_ORIGIN}/?room=${state.roomCode}`;
+  }
+
+  syncTransportBadges();
+  await connectOnline();
+}
+
+async function switchToOfflineLanLobby(explicitHostPort = "") {
+  stopOnlineTimersAndSocket();
+  closeLanSocket();
+
+  state.transport = "lan_ws";
+  state.game = null;
+  state.lobby = null;
+  state.selection = null;
+  state.actionOutbox = [];
+  state.lastServerSeq = 0;
+  state.connected = false;
+  state.isHost = false;
+  state.token = state.lanToken;
+  state.roomCode = state.lanRoomCode || "ARENA1";
+  state.recoveryCode = state.lanRecoveryCode || "";
+
+  elLobbyOverlay.classList.remove("hidden");
+  elTopHud.classList.add("hidden");
+  elScoreSection.classList.add("hidden");
+  elBottomDock.classList.add("hidden");
+
+  // Host running directly on localhost auto-connects and fetches Wi-Fi Server IP to share!
+  let targetHost = explicitHostPort;
+  if (!targetHost && isLocalHostMachine() && window.location.protocol === "http:") {
+    targetHost = window.location.host;
+  }
+
+  if (targetHost) {
+    await connectToManualLanServer(targetHost, state.pendingLanJoinQuery, { silentToast: true });
+    return;
+  }
+
+  // Connector mode: require entering the Host's Server IP address to connect to that lobby!
+  state.lanServerHost = "";
+  syncTransportBadges();
+}
+
+async function connectToManualLanServer(rawIp, rawJoinQuery = "", opts = {}) {
+  const parsed = parseLanAddressInput(rawIp);
+  const hostPort = parsed.hostPort;
+  const joinQuery = String(rawJoinQuery || parsed.room || "").trim();
+
+  if (!hostPort) {
+    showToast("Enter the Host's Server IP Address (e.g. 192.168.100.150:8000).", "warn");
+    elLanServerIpInput?.focus();
+    return;
+  }
+
+  // Save Commander name if edited before connecting
+  const cleanName = (elPlayerNameInput?.value || state.myName || "").trim().slice(0, 20);
+  if (cleanName) {
+    state.myName = cleanName;
+    localStorage.setItem(STORAGE_NAME_KEY, cleanName);
+  }
+
+  // Browser Mixed-Content Rule: HTTPS pages cannot open ws:// LAN sockets directly -> navigate cleanly to HTTP LAN server!
+  if (window.location.protocol === "https:") {
+    const dest = new URL(`http://${hostPort}/`);
+    dest.searchParams.set("network", "lan");
+    dest.searchParams.set("autoconnect", "1");
+    dest.searchParams.set("server", hostPort);
+    if (state.myName) dest.searchParams.set("name", state.myName);
+    if (joinQuery) dest.searchParams.set("join", joinQuery);
+    showToast(`Connecting to LAN Server ${hostPort}...`);
+    window.location.href = dest.toString();
+    return;
+  }
+
+  // Verify LAN server is reachable on the same Wi-Fi network before opening WebSocket
+  try {
+    const ctrl = new AbortController();
+    const tId = setTimeout(() => ctrl.abort(), 3500);
+    const infoRes = await fetch(`http://${hostPort}/api/info`, {
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    clearTimeout(tId);
+    if (!infoRes.ok) throw new Error("Unreachable");
+    const info = await infoRes.json();
+    state.hostServerAddress = info.server_address || hostPort;
+  } catch {
+    state.connected = false;
+    state.lanServerHost = "";
+    syncTransportBadges();
+    showToast(
+      `Cannot reach LAN server at ${hostPort}. Ensure both devices are on the same Wi-Fi network and the server IP is running!`,
+      "error"
+    );
+    return;
+  }
+
+  sessionStorage.setItem(STORAGE_LAN_VERIFIED_HOST_KEY, hostPort);
+  state.lanServerHost = hostPort;
+  if (elLanServerIpInput) {
+    elLanServerIpInput.value = state.hostServerAddress || hostPort;
+  }
+  if (joinQuery) {
+    state.pendingLanJoinQuery = joinQuery;
+  }
+  syncTransportBadges();
+  connectWS();
+  if (!opts.silentToast) {
+    showToast(`✓ Connected to LAN Server ${hostPort}!`);
+  }
+}
+
+function disconnectFromLanServer() {
+  closeLanSocket();
+  sessionStorage.removeItem(STORAGE_LAN_VERIFIED_HOST_KEY);
+  state.lanServerHost = "";
+  state.connected = false;
+  state.lobby = null;
+  state.game = null;
+  elConnStatus.textContent = "Disconnected";
+  elConnStatus.className = "conn-pill offline";
+  syncTransportBadges();
+  showToast("Disconnected from LAN server — enter a Server IP to connect.");
+}
+
+async function bootConnection() {
+  const qParams = new URLSearchParams(window.location.search);
+  const netParam = (qParams.get("network") || "").toLowerCase();
+  const autoParam = qParams.get("autoconnect") === "1";
+  const serverParam = qParams.get("server") || "";
+  const verifiedHost = sessionStorage.getItem(STORAGE_LAN_VERIFIED_HOST_KEY) || "";
+
+  syncTransportBadges();
+
+  if (netParam === "online") {
+    await switchToOnlineLobby();
+    return;
+  }
+
+  if (netParam === "lan") {
+    const initialTarget =
+      (autoParam && (serverParam || window.location.host)) || verifiedHost || "";
+    await switchToOfflineLanLobby(initialTarget);
+    return;
+  }
+
+  if (isCloudHostname()) {
+    await switchToOnlineLobby();
+    return;
+  }
+
+  // Local server page: check /api/config first
   try {
     const res = await fetch(
       `/api/config?room=${encodeURIComponent(state.roomCode)}`,
@@ -376,47 +802,54 @@ async function bootConnection() {
     );
     if (res.ok) {
       const cfg = await res.json();
-      state.transport = cfg.transport || "lan_ws";
-      if (cfg.room_code) state.roomCode = cfg.room_code;
-      state.supabaseUrl = cfg.supabase_url || "";
-      state.supabaseAnonKey = cfg.supabase_anon_key || "";
-      if (cfg.share_url && state.transport === "online") {
-        state.lanUrl = cfg.share_url;
+      if (cfg.transport === "online") {
+        state.onlineApiBase = "";
+        state.supabaseUrl = cfg.supabase_url || "";
+        state.supabaseAnonKey = cfg.supabase_anon_key || "";
+        await switchToOnlineLobby();
+        return;
       }
     }
-  } catch {
-    state.transport = "lan_ws";
-  }
+  } catch {}
 
-  syncTransportBadges();
-  if (state.transport === "online") {
-    await connectOnline();
-  } else {
-    connectWS();
-  }
+  // Offline LAN mode on local network:
+  // - Host on localhost auto-connects immediately
+  // - Connector on another device enters Server IP manually (unless already verified in this tab)
+  await switchToOfflineLanLobby(verifiedHost);
 }
 
 function connectWS() {
+  closeLanSocket();
+  if (!state.lanServerHost) {
+    syncTransportBadges();
+    return;
+  }
+  state.lanAutoReconnect = true;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams();
   if (state.token) params.set("token", state.token);
   if (state.myName) params.set("name", state.myName);
   if (state.roomCode) params.set("room", state.roomCode);
 
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws?${params.toString()}`);
+  const ws = new WebSocket(`${proto}//${state.lanServerHost}/ws?${params.toString()}`);
   state.ws = ws;
 
   ws.onopen = () => {
     state.connected = true;
-    elConnStatus.textContent = "Online";
+    elConnStatus.textContent = "LAN Live";
     elConnStatus.className = "conn-pill online";
+    syncTransportBadges();
   };
 
   ws.onclose = () => {
+    if (state.ws !== ws) return;
     state.connected = false;
     elConnStatus.textContent = "Reconnecting...";
     elConnStatus.className = "conn-pill offline";
-    setTimeout(connectWS, 1800);
+    syncTransportBadges();
+    if (state.transport === "lan_ws" && state.lanAutoReconnect && state.lanServerHost) {
+      setTimeout(connectWS, 1800);
+    }
   };
 
   ws.onmessage = (ev) => {
@@ -431,16 +864,16 @@ function connectWS() {
 }
 
 async function connectOnline() {
-  localStorage.setItem(STORAGE_ROOM_KEY, state.roomCode);
-  const urlObj = new URL(window.location.href);
-  if (urlObj.searchParams.get("room") !== state.roomCode) {
-    urlObj.searchParams.set("room", state.roomCode);
-    window.history.replaceState({}, "", urlObj.toString());
+  state.onlineRoomCode = state.roomCode;
+  localStorage.setItem(STORAGE_ONLINE_ROOM_KEY, state.roomCode);
+  if (isCloudHostname()) {
+    localStorage.setItem(STORAGE_ROOM_KEY, state.roomCode);
   }
+  syncRoomUrlBar(state.roomCode);
   syncTransportBadges();
 
   try {
-    const res = await fetch("/api/online/connect", {
+    const res = await fetch(onlineEndpoint("/api/online/connect"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -522,7 +955,7 @@ async function syncOnlineNow() {
   const syncEpoch = state.localMutationEpoch;
   state.onlineSyncInFlight = true;
   try {
-    const res = await fetch("/api/online/sync", {
+    const res = await fetch(onlineEndpoint("/api/online/sync"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -564,7 +997,7 @@ async function refreshLobbyNow() {
     if (!state.token || state.onlineSyncInFlight) return;
     state.onlineSyncInFlight = true;
     try {
-      const res = await fetch("/api/online/sync", {
+      const res = await fetch(onlineEndpoint("/api/online/sync"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1199,7 +1632,7 @@ async function flushActionOutbox() {
     batch.length === 1 ? batch[0] : { type: "action_batch", actions: batch };
 
   try {
-    const res = await fetch("/api/online/send", {
+    const res = await fetch(onlineEndpoint("/api/online/send"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1264,7 +1697,7 @@ async function sendWS(payload) {
     // Lobby / Chat / Match lifecycle commands run immediately
     state.localMutationEpoch += 1;
     try {
-      const res = await fetch("/api/online/send", {
+      const res = await fetch(onlineEndpoint("/api/online/send"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1296,7 +1729,7 @@ async function restoreSessionByKey(rawKey) {
   }
   if (state.transport === "online") {
     try {
-      const res = await fetch("/api/online/restore", {
+      const res = await fetch(onlineEndpoint("/api/online/restore"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1496,19 +1929,45 @@ function handleServerMessage(msg, opts = {}) {
   if (msg.type === "welcome") {
     const prevRoom = state.roomCode;
     state.token = msg.token;
-    sessionStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
-    localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+    if (state.transport === "online") {
+      state.onlineToken = msg.token;
+      localStorage.setItem(STORAGE_ONLINE_TOKEN_KEY, msg.token);
+      if (isCloudHostname()) localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+    } else {
+      state.lanToken = msg.token;
+      sessionStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+      if (!isCloudHostname()) localStorage.setItem(STORAGE_TOKEN_KEY, msg.token);
+    }
     state.myFactionId = msg.faction_id;
     if (msg.recovery_code) {
       state.recoveryCode = msg.recovery_code;
-      localStorage.setItem(STORAGE_RECOVERY_KEY, msg.recovery_code);
+      if (state.transport === "online") {
+        state.onlineRecoveryCode = msg.recovery_code;
+        localStorage.setItem(STORAGE_ONLINE_RECOVERY_KEY, msg.recovery_code);
+        localStorage.setItem(STORAGE_RECOVERY_KEY, msg.recovery_code);
+      } else {
+        state.lanRecoveryCode = msg.recovery_code;
+        localStorage.setItem(STORAGE_LAN_RECOVERY_KEY, msg.recovery_code);
+      }
     }
     if (msg.room_code) {
       state.roomCode = msg.room_code;
-      localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      if (state.transport === "online") {
+        state.onlineRoomCode = msg.room_code;
+        localStorage.setItem(STORAGE_ONLINE_ROOM_KEY, msg.room_code);
+      } else {
+        state.lanRoomCode = msg.room_code;
+        localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      }
       syncRoomUrlBar(msg.room_code);
       if (state.transport === "online" && msg.room_code !== prevRoom) {
         connectSupabaseRealtimeWS();
+      }
+    }
+    if (msg.server_address && state.transport !== "online") {
+      state.hostServerAddress = msg.server_address;
+      if (elLanServerIpInput && (!elLanServerIpInput.value || isLocalHostMachine())) {
+        elLanServerIpInput.value = msg.server_address;
       }
     }
     state.myName = msg.name;
@@ -1521,26 +1980,39 @@ function handleServerMessage(msg, opts = {}) {
     renderer.setCatalog(msg.catalog);
 
     elPlayerNameInput.value = state.myName;
-    elHudLanUrl.textContent = state.lanUrl;
-    elLobbyLanUrl.textContent = state.lanUrl;
     syncTransportBadges();
 
     renderTribePicker();
     resetPlayerChat(msg.chat_history || [], msg.chat_scope || "Lobby Chat");
     resetBattleLogs(msg.battle_logs || []);
+
+    if (state.transport !== "online" && state.pendingLanJoinQuery) {
+      const joinQ = state.pendingLanJoinQuery;
+      state.pendingLanJoinQuery = "";
+      if (joinQ.toUpperCase() !== String(msg.room_code || "").toUpperCase()) {
+        sendWS({ type: "join_lobby", query: joinQ, passcode: "" });
+      }
+    }
   } else if (msg.type === "lobby_state") {
     state.lobby = msg;
+    if (msg.server_address && state.transport !== "online") {
+      state.hostServerAddress = msg.server_address;
+    }
     if (msg.room_code && msg.room_code !== state.roomCode) {
       state.roomCode = msg.room_code;
-      localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      if (state.transport === "online") {
+        state.onlineRoomCode = msg.room_code;
+        localStorage.setItem(STORAGE_ONLINE_ROOM_KEY, msg.room_code);
+      } else {
+        state.lanRoomCode = msg.room_code;
+        localStorage.setItem(STORAGE_ROOM_KEY, msg.room_code);
+      }
       syncRoomUrlBar(msg.room_code);
       if (state.transport === "online") {
         connectSupabaseRealtimeWS();
       }
     }
     state.lanUrl = msg.lan_url || state.lanUrl;
-    elHudLanUrl.textContent = state.lanUrl;
-    elLobbyLanUrl.textContent = state.lanUrl;
 
     const meEntry = msg.players.find((p) => p.faction_id === state.myFactionId);
     if (meEntry) {
@@ -2038,16 +2510,70 @@ document.getElementById("btnDismissVictory").onclick = () => {
 };
 
 function copyLanUrl() {
-  navigator.clipboard?.writeText(state.lanUrl);
-  const label = state.transport === "online" ? "Invite Link" : "LAN Join URL";
-  showToast(`Copied ${label}: ${state.lanUrl}`);
+  if (state.transport === "online") {
+    const shareTarget = state.lanUrl || `${DEFAULT_CLOUD_ORIGIN}/?room=${state.roomCode}`;
+    navigator.clipboard?.writeText(shareTarget);
+    showToast(`Copied Online Invite Link: ${shareTarget}`);
+  } else {
+    const ipToCopy = state.hostServerAddress || state.lanServerHost;
+    if (!ipToCopy) {
+      elLanServerIpInput?.focus();
+      showToast("Enter the Host's Server IP Address below to connect!", "warn");
+      return;
+    }
+    navigator.clipboard?.writeText(ipToCopy);
+    showToast(`Copied Server IP for Same-Network Connectors: ${ipToCopy}`);
+  }
   const hint = document.getElementById("copyHintText");
   if (hint) {
     hint.textContent = "✓ Copied to Clipboard!";
-    setTimeout(() => (hint.textContent = "Tap to Copy Link"), 1800);
+    setTimeout(() => (hint.textContent = "Tap to Copy"), 1800);
   }
 }
 document.getElementById("btnCopyLanLobby").onclick = copyLanUrl;
+
+if (elBtnNetworkOnline) {
+  elBtnNetworkOnline.onclick = () => {
+    if (state.transport !== "online" || !state.connected) {
+      switchToOnlineLobby();
+    }
+  };
+}
+if (elBtnNetworkOffline) {
+  elBtnNetworkOffline.onclick = () => {
+    if (state.transport !== "lan_ws") {
+      const verified = sessionStorage.getItem(STORAGE_LAN_VERIFIED_HOST_KEY) || "";
+      switchToOfflineLanLobby(verified);
+    }
+  };
+}
+if (elBtnSwitchOnlineFromGate) {
+  elBtnSwitchOnlineFromGate.onclick = () => switchToOnlineLobby();
+}
+if (elBtnFocusLanIpInput) {
+  elBtnFocusLanIpInput.onclick = () => elLanServerIpInput?.focus();
+}
+if (elBtnCopyHostIp) {
+  elBtnCopyHostIp.onclick = () => {
+    const ip = state.hostServerAddress || state.lanServerHost;
+    if (ip) {
+      navigator.clipboard?.writeText(ip);
+      showToast(`Copied Host Server IP: ${ip}`);
+    }
+  };
+}
+if (elLanConnectForm) {
+  elLanConnectForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    connectToManualLanServer(
+      elLanServerIpInput?.value || "",
+      elLanServerRoomInput?.value || ""
+    );
+  });
+}
+if (elBtnDisconnectLanServer) {
+  elBtnDisconnectLanServer.onclick = () => disconnectFromLanServer();
+}
 document.getElementById("btnCopyLanHud").onclick = copyLanUrl;
 
 // ---------------- Separated Player Chat & Battle Logs ----------------

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>PolyRealms — Real-Time Isometric Strategy</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div id="app">
@@ -168,6 +168,59 @@
           </button>
         </div>
 
+        <!-- Top-Level Network Switcher: Online Lobby (Anytime) vs Offline LAN (Same-Network Manual IP) -->
+        <div id="networkModeBar" class="network-mode-bar">
+          <button id="btnNetworkOnline" type="button" class="network-mode-btn">
+            <span class="net-mode-icon">🌐</span>
+            <div class="net-mode-text">
+              <strong>Online Lobby</strong>
+              <small>Access Anytime • Cloud Save &amp; Global Rooms</small>
+            </div>
+            <span id="onlineActivePill" class="net-mode-pill">LIVE</span>
+          </button>
+          <button id="btnNetworkOffline" type="button" class="network-mode-btn">
+            <span class="net-mode-icon">📡</span>
+            <div class="net-mode-text">
+              <strong>Offline LAN Lobby</strong>
+              <small>Same Wi-Fi Network • Manual Server IP Connect</small>
+            </div>
+            <span id="offlineActivePill" class="net-mode-pill">LAN</span>
+          </button>
+        </div>
+
+        <!-- Offline LAN Manual Server IP Connection Bar -->
+        <div id="lanServerConnectBar" class="lan-server-connect-bar hidden">
+          <div class="lan-connect-meta">
+            <div class="lobby-badge-row">
+              <span id="lanConnStatusBadge" class="lan-conn-pill disconnected">🟠 Enter Server IP</span>
+              <button id="btnCopyHostIp" type="button" class="host-ip-pill hidden" title="Copy Host Server IP Address for players on the same Wi-Fi">
+                🖥️ Host IP: <strong id="hostServerIpLabel">127.0.0.1:8000</strong> <span class="mini-copy-tag">Copy IP</span>
+              </button>
+            </div>
+            <span id="lanConnectHint" class="cloud-hint">Same Wi-Fi network required — enter the Host's Server IP address (e.g. 192.168.100.150:8000) to connect to that lobby.</span>
+          </div>
+          <form id="lanConnectForm" class="lan-connect-controls" autocomplete="off">
+            <input id="lanServerIpInput" type="text" maxlength="64" placeholder="Server IP (e.g. 192.168.100.150:8000)" />
+            <input id="lanServerRoomInput" type="text" maxlength="24" placeholder="Lobby / Code (Opt)" />
+            <button id="btnConnectLanServer" type="submit" class="launch-btn compact-create-btn">🔌 Connect Server</button>
+            <button id="btnDisconnectLanServer" type="button" class="secondary-btn compact-bar-btn hidden">Disconnect</button>
+          </form>
+        </div>
+
+        <!-- Offline LAN Connector Gate (Shown until Connector inputs Server IP & connects) -->
+        <div id="offlineConnectGate" class="offline-connect-gate hidden">
+          <div class="offline-gate-icon">📡</div>
+          <div class="offline-gate-body">
+            <h3>Connect to a Same-Network LAN Server</h3>
+            <p>To join an <strong>Offline LAN Lobby</strong>, both devices must be on the same Wi-Fi / LAN network. Ask the Host for their <strong>Server IP Address</strong> (shown on their screen, e.g. <code>192.168.100.150:8000</code>), enter it above, and click <strong>🔌 Connect Server</strong>.</p>
+            <div class="offline-gate-actions">
+              <button id="btnFocusLanIpInput" type="button" class="launch-btn compact-create-btn">⌨️ Enter Server IP Address</button>
+              <button id="btnSwitchOnlineFromGate" type="button" class="secondary-btn compact-bar-btn">🌐 Switch to Online Lobby Anytime</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="lobbyConnectedBody" class="lobby-connected-body">
         <!-- Multi-Lobby Bar (Local LAN & Web) + Cross-Device Session Save/Restore Strip -->
         <div class="cloud-session-bar">
           <div id="roomControlCard" class="cloud-bar-item room-control-card">
@@ -378,6 +431,7 @@
             </div>
           </div>
         </div>
+        </div>
       </div>
     </div>
 
@@ -511,6 +565,6 @@
     <div id="toastContainer" class="toast-container"></div>
   </div>
 
-  <script type="module" src="/static/app.js?v=6"></script>
+  <script type="module" src="/static/app.js?v=7"></script>
 </body>
 </html>
