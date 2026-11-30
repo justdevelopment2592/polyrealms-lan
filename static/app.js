@@ -27,6 +27,12 @@ const state = {
   rtHeartbeatTimer: null,
   onlineSyncTimer: null,
   onlineSyncInFlight: false,
+  actionOutbox: [],
+  savingOutbox: false,
+  outboxFlushTimer: null,
+  localMutationEpoch: 0,
+  pauseSyncUntil: 0,
+  lastServerSeq: 0,
   supabaseUrl: "",
   supabaseAnonKey: "",
   roomCode: readInitialRoomCode(),
@@ -464,7 +470,7 @@ function startOnlineSyncLoop() {
     if (!document.hidden) {
       syncOnlineNow();
     }
-  }, 1800);
+  }, 3800);
 }
 
 let rtSyncDebounce = null;
@@ -473,13 +479,21 @@ function scheduleImmediateOnlineSync() {
   rtSyncDebounce = setTimeout(() => {
     rtSyncDebounce = null;
     syncOnlineNow();
-  }, 75);
+  }, 85);
 }
 
 async function syncOnlineNow() {
-  if (state.transport !== "online" || !state.token || state.onlineSyncInFlight) {
+  if (
+    state.transport !== "online" ||
+    !state.token ||
+    state.onlineSyncInFlight ||
+    state.savingOutbox ||
+    state.actionOutbox.length > 0 ||
+    performance.now() < state.pauseSyncUntil
+  ) {
     return;
   }
+  const syncEpoch = state.localMutationEpoch;
   state.onlineSyncInFlight = true;
   try {
     const res = await fetch("/api/online/sync", {
@@ -488,20 +502,29 @@ async function syncOnlineNow() {
       body: JSON.stringify({
         token: state.token,
         room_code: state.roomCode,
+        known_seq: state.game ? state.lastServerSeq : 0,
       }),
     });
     if (res.ok) {
       const data = await res.json();
+      // Discard stale sync if user performed any local offline-first move while this sync was in flight!
+      if (
+        syncEpoch !== state.localMutationEpoch ||
+        state.savingOutbox ||
+        state.actionOutbox.length > 0
+      ) {
+        return;
+      }
       if (!state.connected) {
         state.connected = true;
         elConnStatus.textContent = "Cloud Live";
         elConnStatus.className = "conn-pill online";
       }
-      (data.events || []).forEach(handleServerMessage);
+      (data.events || []).forEach((ev) => handleServerMessage(ev));
     }
   } catch {
     state.connected = false;
-    elConnStatus.textContent = "Reconnecting...";
+    elConnStatus.textContent = "Offline (Queued)";
     elConnStatus.className = "conn-pill offline";
   } finally {
     state.onlineSyncInFlight = false;
@@ -564,6 +587,10 @@ function connectSupabaseRealtimeWS() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg && msg.event === "broadcast") {
+        const inner = msg.payload?.payload || msg.payload || {};
+        if (inner.sender_token && inner.sender_token === state.token) {
+          return; // Ignore our own echo; we already executed offline-first!
+        }
         scheduleImmediateOnlineSync();
       }
     } catch {}
@@ -578,12 +605,336 @@ function connectSupabaseRealtimeWS() {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.transport === "online") {
-    syncOnlineNow();
+    if (state.actionOutbox.length > 0) {
+      flushActionOutbox();
+    } else {
+      syncOnlineNow();
+    }
   }
 });
 
+// ---------------- Offline-First Optimistic Client Engine & Background Batch Saver ----------------
+function revealAroundClient(gx, gy, radius = 1) {
+  const g = state.game;
+  if (!g || !g.tiles) return;
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      const nx = gx + dx;
+      const ny = gy + dy;
+      if (nx >= 0 && ny >= 0 && nx < g.size && ny < g.size) {
+        const cell = g.tiles[ny]?.[nx];
+        if (cell && cell.t !== "void") {
+          cell.v = true;
+        }
+      }
+    }
+  }
+}
+
+function applyOfflineFirstAction(payload) {
+  const g = state.game;
+  if (!g || !g.me || state.spectator) return;
+  const act = payload.action;
+  const myId = g.me.id;
+
+  if (act === "move") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (!u || u.owner !== myId) return;
+    const oldX = u.x;
+    const oldY = u.y;
+    const tx = Number(payload.x);
+    const ty = Number(payload.y);
+    const destTile = g.tiles[ty]?.[tx];
+    u.x = tx;
+    u.y = ty;
+    if (destTile) {
+      u.embarked = destTile.t === "water";
+    }
+    const spec = getUnitSpecClient(u);
+    u.cd_rem = spec?.cooldown || 3.0;
+    revealAroundClient(tx, ty, destTile?.t === "mountain" ? 2 : 1);
+    renderer.ingestFX([{ type: "move", unit_id: u.id, from: [oldX, oldY], to: [tx, ty] }]);
+    state.selection = { x: tx, y: ty, unitId: u.id, mode: "unit" };
+  } else if (act === "attack") {
+    const attacker = g.units.find((item) => item.id === payload.unit_id);
+    const defender = g.units.find((item) => item.id === payload.target_id);
+    if (!attacker || !defender) return;
+    const aSpec = getUnitSpecClient(attacker);
+    const dSpec = getUnitSpecClient(defender);
+    const ax = attacker.x;
+    const ay = attacker.y;
+    const tx = defender.x;
+    const ty = defender.y;
+    const dist = Math.max(Math.abs(ax - tx), Math.abs(ay - ty));
+    const isRanged = Boolean(attacker.embarked || (aSpec?.range || 1) > 1 || dist > 1);
+
+    const aAtk = Number(attacker.atk ?? aSpec?.atk ?? 2);
+    const dDef = Number(defender.def ?? dSpec?.def ?? 2);
+    const atkForce = aAtk * (attacker.hp / Math.max(1, attacker.max_hp));
+    const defForce = dDef * (defender.hp / Math.max(1, defender.max_hp));
+    const dmg = Math.max(
+      1,
+      Math.round((atkForce / Math.max(0.1, atkForce + defForce)) * aAtk * 4.5)
+    );
+    defender.hp = Math.max(0, defender.hp - dmg);
+    const killed = defender.hp <= 0;
+
+    renderer.ingestFX([
+      {
+        type: "attack",
+        attacker_id: attacker.id,
+        defender_id: defender.id,
+        unit_type: attacker.embarked ? "boat" : attacker.type,
+        hero_id: attacker.hero_id,
+        ranged: isRanged,
+        from: [ax, ay],
+        to: [tx, ty],
+        dmg,
+        retaliation: 0,
+        killed,
+        color: g.me.color || "#facc15",
+      },
+    ]);
+
+    if (killed) {
+      g.units = g.units.filter((item) => item.id !== defender.id);
+      attacker.kills = (attacker.kills || 0) + 1;
+      if (!isRanged && dist === 1) {
+        attacker.x = tx;
+        attacker.y = ty;
+        const destTile = g.tiles[ty]?.[tx];
+        if (destTile) attacker.embarked = destTile.t === "water";
+        revealAroundClient(tx, ty, destTile?.t === "mountain" ? 2 : 1);
+        renderer.ingestFX([{ type: "move", unit_id: attacker.id, from: [ax, ay], to: [tx, ty] }]);
+        if (state.selection?.unitId === attacker.id) {
+          state.selection.x = tx;
+          state.selection.y = ty;
+        }
+      }
+      if (attacker.type === "knight" && !attacker.embarked) {
+        attacker.cd_rem = 0;
+      } else {
+        attacker.cd_rem = aSpec?.cooldown || 3.0;
+      }
+    } else {
+      attacker.cd_rem = aSpec?.cooldown || 3.0;
+    }
+  } else if (act === "heal") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (!u) return;
+    const spec = getUnitSpecClient(u);
+    const tile = g.tiles[u.y]?.[u.x];
+    const inFriendly = tile && tile.o === myId;
+    const amt = inFriendly && u.hero_id ? 5 : inFriendly ? 4 : 2;
+    u.hp = Math.min(u.max_hp, u.hp + amt);
+    u.cd_rem = spec?.cooldown || 3.0;
+    renderer.ingestFX([{ type: "heal", at: [u.x, u.y], amount: amt }]);
+  } else if (act === "promote") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (u && !u.veteran) {
+      u.veteran = true;
+      u.max_hp += 5;
+      u.hp = u.max_hp;
+      renderer.ingestFX([{ type: "promote", at: [u.x, u.y], color: g.me.color, text: "VETERAN!" }]);
+    }
+  } else if (act === "capture") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (u) {
+      const c = g.cities.find((item) => item.x === u.x && item.y === u.y);
+      const spec = getUnitSpecClient(u);
+      if (c) {
+        c.owner = myId;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cell = g.tiles[c.y + dy]?.[c.x + dx];
+            if (cell && cell.t !== "void" && !cell.o) cell.o = myId;
+          }
+        }
+        renderer.ingestFX([{ type: "capture", at: [c.x, c.y], color: g.me.color }]);
+      }
+      u.cd_rem = spec?.cooldown || 3.0;
+    }
+  } else if (act === "explore_ruin") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (u) {
+      const cell = g.tiles[u.y]?.[u.x];
+      if (cell) cell.ruin = false;
+      const spec = getUnitSpecClient(u);
+      u.cd_rem = spec?.cooldown || 3.0;
+    }
+  } else if (act === "build_road") {
+    const rx = Number(payload.x);
+    const ry = Number(payload.y);
+    const cell = g.tiles[ry]?.[rx];
+    if (cell && g.me.stars >= 2) {
+      g.me.stars -= 2;
+      cell.rd = true;
+    }
+  } else if (act === "harvest") {
+    const hx = Number(payload.x);
+    const hy = Number(payload.y);
+    const cell = g.tiles[hy]?.[hx];
+    const hSpec = state.catalog?.harvest_actions?.[payload.harvest_id];
+    if (cell && hSpec && g.me.stars >= hSpec.cost) {
+      g.me.stars -= hSpec.cost;
+      if (hSpec.consumes_resource) cell.r = null;
+      if (hSpec.building) {
+        cell.b = hSpec.building;
+        if (hSpec.building === "hero_sanctum") {
+          g.me.sanctums = [...(g.me.sanctums || []), [hx, hy]];
+        }
+      }
+    }
+  } else if (act === "train") {
+    const c = g.cities.find((item) => item.id === payload.city_id);
+    const uSpec = state.catalog?.units?.[payload.unit_type];
+    if (c && uSpec && g.me.stars >= uSpec.cost) {
+      g.me.stars -= uSpec.cost;
+      c.unit_count = (c.unit_count || 0) + 1;
+      g.units.push({
+        id: `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: uSpec.id,
+        owner: myId,
+        x: c.x,
+        y: c.y,
+        hp: uSpec.hp,
+        max_hp: uSpec.hp,
+        atk: uSpec.atk,
+        def: uSpec.def,
+        cd_rem: uSpec.cooldown,
+        ab_rem: 0,
+        embarked: false,
+        veteran: false,
+        kills: 0,
+      });
+    }
+  } else if (act === "disband") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (u) {
+      const spec = getUnitSpecClient(u);
+      const refund = Math.max(1, Math.floor((Number(spec?.cost || 2) + 1) / 2));
+      g.me.stars += refund;
+      g.units = g.units.filter((item) => item.id !== u.id);
+    }
+  } else if (act === "destroy_sanctum") {
+    const sx = Number(payload.x);
+    const sy = Number(payload.y);
+    const cell = g.tiles[sy]?.[sx];
+    if (cell && cell.b === "hero_sanctum") {
+      cell.b = null;
+      g.me.stars += 2;
+      g.me.sanctums = (g.me.sanctums || []).filter(([x, y]) => x !== sx || y !== sy);
+    }
+  } else if (act === "research") {
+    const tid = String(payload.tech_id || "");
+    const cost = g.me.tech_costs?.[tid] ?? 5;
+    if (tid && !g.me.techs.includes(tid) && g.me.stars >= cost) {
+      g.me.stars -= cost;
+      g.me.techs.push(tid);
+      if (elTechModal && !elTechModal.classList.contains("hidden")) {
+        renderTechModal();
+      }
+    }
+  } else if (act === "use_ability") {
+    const u = g.units.find((item) => item.id === payload.unit_id);
+    if (u) {
+      const spec = getUnitSpecClient(u);
+      const hasAsc = new Set(g.me.techs || []).has("ascension");
+      u.ab_rem = (spec?.ability_cd || 10.0) * (hasAsc ? 0.8 : 1.0);
+    }
+  }
+
+  updateTopHudAndDock();
+  refreshSelectionValidity();
+  renderBottomInspector();
+}
+
+function scheduleOutboxFlush(delayMs = 90) {
+  if (state.outboxFlushTimer) clearTimeout(state.outboxFlushTimer);
+  state.outboxFlushTimer = setTimeout(() => {
+    state.outboxFlushTimer = null;
+    flushActionOutbox();
+  }, delayMs);
+}
+
+async function flushActionOutbox() {
+  if (state.transport !== "online" || state.savingOutbox || state.actionOutbox.length === 0) {
+    return;
+  }
+  state.savingOutbox = true;
+  state.pauseSyncUntil = performance.now() + 2600;
+  const batch = state.actionOutbox.splice(0, state.actionOutbox.length);
+  const saveEpoch = state.localMutationEpoch;
+  elConnStatus.textContent = "Saving...";
+
+  const sendPayload =
+    batch.length === 1 ? batch[0] : { type: "action_batch", actions: batch };
+
+  try {
+    const res = await fetch("/api/online/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: state.token,
+        room_code: state.roomCode,
+        payload: sendPayload,
+      }),
+    });
+    if (!res.ok) throw new Error("Save failed");
+    const data = await res.json();
+    state.connected = true;
+
+    for (const ev of data.events || []) {
+      if (ev.type === "game_state") {
+        if (ev.state_seq) {
+          state.lastServerSeq = Math.max(state.lastServerSeq, ev.state_seq);
+        }
+        // Only reconcile game_state onto screen if user hasn't queued even newer local moves while saving!
+        if (
+          state.actionOutbox.length === 0 &&
+          state.localMutationEpoch === saveEpoch
+        ) {
+          handleServerMessage(ev, { suppressFx: Boolean(data.ok) });
+        }
+      } else {
+        handleServerMessage(ev);
+      }
+    }
+  } catch {
+    // Offline resilience: put unsaved moves back at the front of the outbox and retry automatically!
+    state.actionOutbox.unshift(...batch);
+    state.connected = false;
+    elConnStatus.textContent = "Offline (Retrying...)";
+    elConnStatus.className = "conn-pill offline";
+    scheduleOutboxFlush(1400);
+    state.savingOutbox = false;
+    return;
+  }
+
+  state.savingOutbox = false;
+  state.pauseSyncUntil = performance.now() + 1800;
+  if (state.actionOutbox.length > 0) {
+    flushActionOutbox();
+  } else {
+    elConnStatus.textContent = "Cloud Saved";
+    elConnStatus.className = "conn-pill online";
+  }
+}
+
 async function sendWS(payload) {
   if (state.transport === "online") {
+    // OFFLINE-FIRST FAST PATH: Apply gameplay actions locally in 0ms, then batch-save in background!
+    if (payload.type === "action" && state.game) {
+      state.localMutationEpoch += 1;
+      state.pauseSyncUntil = performance.now() + 2500;
+      applyOfflineFirstAction(payload);
+      state.actionOutbox.push(payload);
+      scheduleOutboxFlush(90);
+      return;
+    }
+
+    // Lobby / Chat / Match lifecycle commands run immediately
+    state.localMutationEpoch += 1;
     try {
       const res = await fetch("/api/online/send", {
         method: "POST",
@@ -596,7 +947,7 @@ async function sendWS(payload) {
       });
       if (res.ok) {
         const data = await res.json();
-        (data.events || []).forEach(handleServerMessage);
+        (data.events || []).forEach((ev) => handleServerMessage(ev));
       }
     } catch {
       showToast("Network hiccup — retrying cloud sync...", "warn");
@@ -813,7 +1164,7 @@ function getUnitSpecClient(unit) {
   return state.catalog.units[unit.type] || null;
 }
 
-function handleServerMessage(msg) {
+function handleServerMessage(msg, opts = {}) {
   if (msg.type === "welcome") {
     const prevRoom = state.roomCode;
     state.token = msg.token;
@@ -878,6 +1229,8 @@ function handleServerMessage(msg) {
     if (!msg.in_game) {
       state.game = null;
       state.selection = null;
+      state.actionOutbox = [];
+      state.lastServerSeq = 0;
       state.centeredOnce = false;
       state.victoryDismissed = false;
       elLobbyOverlay.classList.remove("hidden");
@@ -903,6 +1256,18 @@ function handleServerMessage(msg) {
       state.centeredOnce = false;
       state.selection = null;
       state.victoryDismissed = false;
+      state.lastServerSeq = 0;
+      state.actionOutbox = [];
+    } else if (
+      state.transport === "online" &&
+      !msg.from_action_save &&
+      msg.state_seq &&
+      msg.state_seq < state.lastServerSeq
+    ) {
+      return; // Never overwrite newer state with an older out-of-order sync!
+    }
+    if (msg.state_seq) {
+      state.lastServerSeq = Math.max(state.lastServerSeq, msg.state_seq);
     }
     state.game = msg;
     elLobbyOverlay.classList.add("hidden");
@@ -912,7 +1277,7 @@ function handleServerMessage(msg) {
     elTabBtnLogs.classList.remove("hidden");
     setDrawerOpen(state.drawerOpen);
 
-    if (msg.fx && msg.fx.length) {
+    if (!opts.suppressFx && msg.fx && msg.fx.length) {
       renderer.ingestFX(msg.fx);
     }
 
@@ -1631,6 +1996,14 @@ function refreshSelectionValidity() {
     if (u) {
       state.selection.x = u.x;
       state.selection.y = u.y;
+    } else if (String(state.selection.unitId).startsWith("opt_")) {
+      const replacement = unitAtClient(state.selection.x, state.selection.y);
+      if (replacement) {
+        state.selection.unitId = replacement.id;
+      } else {
+        state.selection.unitId = null;
+        state.selection.mode = "tile";
+      }
     } else {
       state.selection.unitId = null;
       state.selection.mode = "tile";
@@ -2859,6 +3232,14 @@ function loop(now) {
   let validMoves = null;
   let validTargets = null;
   if (state.game) {
+    if (state.transport === "online" && state.game.status === "playing") {
+      const interval = state.game.income_interval || 8.0;
+      state.game.income_progress = Math.min(
+        0.99,
+        (state.game.income_progress || 0) + dt / interval
+      );
+      elIncomeBarFill.style.width = `${Math.round(state.game.income_progress * 100)}%`;
+    }
     let selectedStateChanged = false;
     const selId = state.selection && state.selection.unitId;
     for (const u of state.game.units) {

@@ -114,6 +114,7 @@ class GameEngine:
         self.started_at = time.monotonic()
         self.income_timer = 0.0
         self.cycle_count = 1
+        self.state_seq = 1
         self.status = "playing"
         self.winner_info: Optional[Dict[str, Any]] = None
 
@@ -2361,6 +2362,7 @@ class GameEngine:
 
         return {
             "type": "game_state",
+            "state_seq": self.state_seq,
             "status": self.status,
             "mode": self.mode,
             "map_shape": self.map_shape,
@@ -2467,7 +2469,9 @@ class GameEngine:
         ]
 
         return {
-            "v": 1,
+            "v": 2,
+            "state_seq": self.state_seq,
+            "saved_epoch": round(time.time(), 3),
             "size": self.size,
             "map_size_key": self.map_size_key,
             "map_shape": self.map_shape,
@@ -2499,6 +2503,7 @@ class GameEngine:
             _skip_init=True,
         )
         eng.size = int(snap.get("size", eng.size))
+        eng.state_seq = int(snap.get("state_seq", 1))
         eng.glory_target = int(snap.get("glory_target", 4000))
         eng.income_timer = float(snap.get("income_timer", 0.0))
         eng.cycle_count = int(snap.get("cycle_count", 1))
@@ -2563,7 +2568,13 @@ class GameEngine:
             eng.cities[city.id] = city
 
         now = time.monotonic()
+        saved_epoch = float(snap.get("saved_epoch") or 0.0)
+        elapsed = (
+            max(0.0, time.time() - saved_epoch) if saved_epoch > 0 else 0.0
+        )
         for ud in snap.get("units", []):
+            rem_cd = max(0.0, float(ud.get("cd_rem", 0.0)) - elapsed)
+            rem_ab = max(0.0, float(ud.get("ab_rem", 0.0)) - elapsed)
             unit = Unit(
                 id=ud["id"],
                 type=ud["type"],
@@ -2577,9 +2588,9 @@ class GameEngine:
                 veteran=bool(ud.get("veteran", False)),
                 kills=int(ud.get("kills", 0)),
                 home_city_id=ud.get("home_city_id"),
-                ready_at=now + float(ud.get("cd_rem", 0.0)),
+                ready_at=now + rem_cd,
                 cooldown_duration=float(ud.get("cooldown_duration", 3.0)),
-                ability_ready_at=now + float(ud.get("ab_rem", 0.0)),
+                ability_ready_at=now + rem_ab,
                 ability_cd_duration=float(ud.get("ability_cd_duration", 10.0)),
             )
             eng.units[unit.id] = unit

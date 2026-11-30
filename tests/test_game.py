@@ -597,6 +597,66 @@ class PolyRealmsTests(unittest.TestCase):
             resumed_ev = next(e for e in cont_res["events"] if e["type"] == "game_state")
             self.assertEqual(resumed_ev["game_id"], game_id)
 
+            # 5B. Offline-first batched action save + no-op known_seq sync!
+            my_fid = resumed_ev["me"]["id"]
+            my_unit = next(u for u in resumed_ev["units"] if u["owner"] == my_fid)
+            # Find an adjacent valid passable tile to move onto
+            ux, uy = my_unit["x"], my_unit["y"]
+            target_xy = None
+            for dx, dy in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1)]:
+                nx, ny = ux + dx, uy + dy
+                if 0 <= nx < resumed_ev["size"] and 0 <= ny < resumed_ev["size"]:
+                    cell = resumed_ev["tiles"][ny][nx]
+                    occ = any(u["x"] == nx and u["y"] == ny for u in resumed_ev["units"])
+                    if cell and cell["t"] in ("field", "forest", "sand", "swamp") and not occ:
+                        target_xy = (nx, ny)
+                        break
+            self.assertIsNotNone(target_xy)
+
+            batch_res = await post_json(
+                "/api/online/send",
+                {
+                    "token": token,
+                    "room_code": room_code,
+                    "payload": {
+                        "type": "action_batch",
+                        "actions": [
+                            {
+                                "type": "action",
+                                "action": "move",
+                                "unit_id": my_unit["id"],
+                                "x": target_xy[0],
+                                "y": target_xy[1],
+                            },
+                            {
+                                "type": "action",
+                                "action": "research",
+                                "tech_id": "climbing",
+                            },
+                        ],
+                    },
+                },
+            )
+            self.assertTrue(batch_res["ok"])
+            saved_ev = next(e for e in batch_res["events"] if e["type"] == "game_state")
+            self.assertTrue(saved_ev.get("from_action_save"))
+            self.assertGreater(saved_ev["state_seq"], resumed_ev.get("state_seq", 1))
+            moved_unit = next(u for u in saved_ev["units"] if u["id"] == my_unit["id"])
+            self.assertEqual((moved_unit["x"], moved_unit["y"]), target_xy)
+            self.assertIn("climbing", saved_ev["me"]["techs"])
+
+            # Immediate sync with known_seq == saved_ev["state_seq"] MUST be a no-op (zero game_state overwrite!)
+            noop_sync = await post_json(
+                "/api/online/sync",
+                {
+                    "token": token,
+                    "room_code": room_code,
+                    "known_seq": saved_ev["state_seq"],
+                },
+            )
+            self.assertTrue(noop_sync.get("noop"))
+            self.assertFalse(any(e["type"] == "game_state" for e in noop_sync["events"]))
+
             # 6. Second user creates a Named + Passcode-Protected Web Lobby -> Creator MUST be Host!
             c2 = await post_json("/api/online/connect", {"room_code": room_code, "name": "GuestTwo"})
             tok2 = next(e for e in c2["events"] if e["type"] == "welcome")["token"]

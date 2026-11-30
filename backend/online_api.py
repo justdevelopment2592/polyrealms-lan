@@ -337,17 +337,18 @@ def _tick_and_serialize_match(
     viewer_fid: Optional[str],
     spectator: bool,
     advance_clock: bool = True,
-) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """Hydrate GameEngine from Supabase snapshot, advance tick + AI if due, and serialize for viewer."""
+    known_seq: int = 0,
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Hydrate GameEngine from Supabase snapshot, advance tick + AI if due, and serialize ONLY if changed."""
     eng = GameEngine.from_snapshot(match_row["snapshot"])
     now_epoch = time.time()
     last_epoch = float(match_row.get("last_tick_epoch") or now_epoch)
-    dt = max(0.0, min(5.5, now_epoch - last_epoch))
+    dt = max(0.0, min(10.0, now_epoch - last_epoch))
 
     mutated = False
     new_log_events: List[Dict[str, Any]] = []
 
-    if advance_clock and eng.status == "playing" and dt >= 1.1:
+    if advance_clock and eng.status == "playing" and dt >= 1.8:
         cycled = eng.tick(dt)
         ai_acted = False
         has_ai = any(f.is_ai and f.alive for f in eng.factions.values())
@@ -359,8 +360,9 @@ def _tick_and_serialize_match(
             if ai.step():
                 ai_acted = True
 
-        match_row["last_tick_epoch"] = now_epoch
-        mutated = cycled or ai_acted or dt >= 2.2
+        if cycled or ai_acted:
+            match_row["last_tick_epoch"] = now_epoch
+            mutated = True
 
     if eng.pending_announcements:
         logs = list(match_row.get("battle_logs", []))
@@ -374,16 +376,21 @@ def _tick_and_serialize_match(
             new_log_events.append({"type": "battle_log", "entry": entry})
         match_row["battle_logs"] = logs[-80:]
         eng.pending_announcements.clear()
+        match_row["last_tick_epoch"] = now_epoch
         mutated = True
 
     fx_batch = list(eng.pending_fx)
     eng.pending_fx.clear()
 
     if mutated:
+        eng.state_seq += 1
         match_row["status"] = eng.status
         match_row["cycle"] = eng.cycle_count
         match_row["snapshot"] = eng.to_snapshot()
         store.upsert_match(match_row)
+    elif known_seq > 0 and eng.state_seq <= known_seq:
+        # Nothing changed on server since client's known_seq — skip overwriting client state!
+        return None, []
 
     eff_viewer = (
         viewer_fid if (not spectator and viewer_fid in eng.factions) else None
@@ -392,6 +399,69 @@ def _tick_and_serialize_match(
     game_payload["game_id"] = match_row["id"]
     game_payload["match_number"] = match_row.get("number", 1)
     return game_payload, new_log_events
+
+
+def _execute_engine_action(
+    eng: GameEngine, fid: str, act_payload: Dict[str, Any]
+) -> Tuple[bool, str]:
+    act = act_payload.get("action")
+    if act == "move":
+        return eng.move_unit(
+            fid,
+            str(act_payload.get("unit_id")),
+            int(act_payload.get("x")),
+            int(act_payload.get("y")),
+        )
+    if act == "attack":
+        return eng.attack_unit(
+            fid, str(act_payload.get("unit_id")), str(act_payload.get("target_id"))
+        )
+    if act == "heal":
+        return eng.heal_unit(fid, str(act_payload.get("unit_id")))
+    if act == "promote":
+        return eng.promote_unit(fid, str(act_payload.get("unit_id")))
+    if act == "capture":
+        return eng.capture_city(fid, str(act_payload.get("unit_id")))
+    if act == "explore_ruin":
+        return eng.explore_ruin(fid, str(act_payload.get("unit_id")))
+    if act == "harvest":
+        return eng.harvest_tile(
+            fid,
+            int(act_payload.get("x")),
+            int(act_payload.get("y")),
+            str(act_payload.get("harvest_id")),
+        )
+    if act == "train":
+        return eng.train_unit(
+            fid, str(act_payload.get("city_id")), str(act_payload.get("unit_type"))
+        )
+    if act == "summon_hero":
+        sx = (
+            int(act_payload["x"])
+            if "x" in act_payload and act_payload["x"] is not None
+            else None
+        )
+        sy = (
+            int(act_payload["y"])
+            if "y" in act_payload and act_payload["y"] is not None
+            else None
+        )
+        return eng.summon_hero(fid, str(act_payload.get("hero_id")), sx, sy)
+    if act == "disband":
+        return eng.disband_unit(fid, str(act_payload.get("unit_id")))
+    if act == "destroy_sanctum":
+        return eng.destroy_sanctum(
+            fid, int(act_payload.get("x")), int(act_payload.get("y"))
+        )
+    if act == "build_road":
+        return eng.build_road(
+            fid, int(act_payload.get("x")), int(act_payload.get("y"))
+        )
+    if act == "use_ability":
+        return eng.use_hero_ability(fid, str(act_payload.get("unit_id")))
+    if act == "research":
+        return eng.research_tech(fid, str(act_payload.get("tech_id")))
+    return False, "Unknown command."
 
 
 @online_router.get("/config")
@@ -591,18 +661,15 @@ async def online_restore(req: Request, body: Dict[str, Any]):
 async def online_sync(req: Request, body: Dict[str, Any]):
     token = str(body.get("token") or "").strip()
     rc = clean_room_code(body.get("room_code"))
+    known_seq = int(body.get("known_seq") or 0)
     sess = cloud_store.get_session_by_token(token)
     if not sess:
         return await online_connect(req, {"token": token, "room_code": rc})
 
     now_epoch = time.time()
-    room = _ensure_room(cloud_store, rc)
-    if _sync_player_into_room(room, sess, now_epoch):
-        room = cloud_store.upsert_room(room)
-
-    share_url = _share_url_for(req, rc)
     events: List[Dict[str, Any]] = []
 
+    # Fast-path in-game sync: skip room table roundtrips while inside a match!
     cur_gid = sess.get("current_game_id")
     if cur_gid:
         m_row = cloud_store.get_match(cur_gid)
@@ -613,7 +680,21 @@ async def online_sync(req: Request, body: Dict[str, Any]):
                 sess["faction_id"],
                 bool(sess.get("spectator")),
                 advance_clock=True,
+                known_seq=known_seq,
             )
+            if g_state is None:
+                return {
+                    "ok": True,
+                    "noop": True,
+                    "events": [
+                        {
+                            "type": "sync_chat_snapshot",
+                            "chat_scope": f"Match #{m_row.get('number', 1)} Chat",
+                            "chat_history": m_row.get("chat_history", []),
+                            "battle_logs": m_row.get("battle_logs", []),
+                        }
+                    ],
+                }
             events.extend(log_evts)
             events.append(g_state)
             events.append(
@@ -627,6 +708,11 @@ async def online_sync(req: Request, body: Dict[str, Any]):
             return {"ok": True, "events": events}
         sess["current_game_id"] = None
         cloud_store.upsert_session(sess)
+
+    room = _ensure_room(cloud_store, rc)
+    if _sync_player_into_room(room, sess, now_epoch):
+        room = cloud_store.upsert_room(room)
+    share_url = _share_url_for(req, rc)
 
     events.append(_build_lobby_payload(cloud_store, room, sess, share_url))
     events.append(
@@ -651,6 +737,99 @@ async def online_send(req: Request, body: Dict[str, Any]):
         return await online_connect(req, {"token": token, "room_code": rc})
 
     now_epoch = time.time()
+
+    # FAST-PATH: OFFLINE-FIRST SINGLE OR BATCHED GAME ACTIONS (ZERO EXTRA ROOM QUERIES!)
+    if msg_type in ("action", "action_batch") and sess.get("current_game_id"):
+        if sess.get("spectator"):
+            return {
+                "ok": False,
+                "events": [{"type": "toast", "level": "warn", "text": "Spectators cannot issue commands."}],
+            }
+
+        m_row = cloud_store.get_match(sess["current_game_id"])
+        if not m_row:
+            return {
+                "ok": False,
+                "events": [{"type": "toast", "level": "error", "text": "Match not found."}],
+            }
+
+        eng = GameEngine.from_snapshot(m_row["snapshot"])
+        last_epoch = float(m_row.get("last_tick_epoch") or now_epoch)
+        dt = max(0.0, min(10.0, now_epoch - last_epoch))
+        if eng.status == "playing" and dt >= 0.4:
+            eng.tick(dt)
+            m_row["last_tick_epoch"] = now_epoch
+
+        fid = sess["faction_id"]
+        actions_list: List[Dict[str, Any]] = (
+            list(payload.get("actions") or [])
+            if msg_type == "action_batch"
+            else [payload]
+        )
+
+        any_applied = False
+        first_err: Optional[str] = None
+        for act_item in actions_list:
+            ok, info = _execute_engine_action(eng, fid, act_item)
+            if ok:
+                any_applied = True
+            elif first_err is None:
+                first_err = info
+
+        events_out: List[Dict[str, Any]] = []
+        if first_err and not any_applied:
+            # Return authoritative snapshot as well so optimistic client cleanly resyncs if needed
+            g_sync = eng.serialize_for_faction(fid, [])
+            g_sync["game_id"] = m_row["id"]
+            g_sync["match_number"] = m_row.get("number", 1)
+            g_sync["from_action_save"] = True
+            return {
+                "ok": False,
+                "events": [
+                    {"type": "toast", "level": "warn", "text": first_err},
+                    g_sync,
+                ],
+            }
+
+        if eng.pending_announcements:
+            logs = list(m_row.get("battle_logs", []))
+            for note in eng.pending_announcements:
+                entry = {
+                    "id": uuid.uuid4().hex[:10],
+                    "text": note,
+                    "ts": time.strftime("%H:%M:%S"),
+                }
+                logs.append(entry)
+                events_out.append({"type": "battle_log", "entry": entry})
+            m_row["battle_logs"] = logs[-80:]
+            eng.pending_announcements.clear()
+
+        fx_batch = list(eng.pending_fx)
+        eng.pending_fx.clear()
+
+        eng.state_seq += 1
+        m_row["status"] = eng.status
+        m_row["cycle"] = eng.cycle_count
+        m_row["snapshot"] = eng.to_snapshot()
+        cloud_store.upsert_match(m_row)
+
+        g_state = eng.serialize_for_faction(fid, fx_batch)
+        g_state["game_id"] = m_row["id"]
+        g_state["match_number"] = m_row.get("number", 1)
+        g_state["from_action_save"] = True
+        events_out.append(g_state)
+
+        cloud_store.broadcast_room_event(
+            rc,
+            "game_action",
+            {
+                "game_id": m_row["id"],
+                "state_seq": eng.state_seq,
+                "sender_token": sess["token"],
+                "fx": fx_batch,
+            },
+        )
+        return {"ok": True, "events": events_out}
 
     # 0A. CREATE NEW LOBBY -> CREATOR IS ALWAYS HOST!
     if msg_type == "create_lobby":
@@ -1024,8 +1203,10 @@ async def online_send(req: Request, body: Dict[str, Any]):
             me_entry["ready"] = False
             me_entry["spectator"] = not is_part
 
-        # Reset last_tick_epoch on resume so paused time doesn't jump ahead
+        # Reset last_tick_epoch & saved_epoch on resume so paused time doesn't jump ahead
         m_row["last_tick_epoch"] = now_epoch
+        if isinstance(m_row.get("snapshot"), dict):
+            m_row["snapshot"]["saved_epoch"] = round(now_epoch, 3)
         cloud_store.upsert_match(m_row)
         sess = cloud_store.upsert_session(sess)
         _sync_player_into_room(room, sess, now_epoch)
@@ -1071,93 +1252,6 @@ async def online_send(req: Request, body: Dict[str, Any]):
             events.append(_build_lobby_payload(cloud_store, room, sess, share_url))
             events.append({"type": "toast", "level": "info", "text": f"Closed Match #{m_row.get('number', '')}."})
             cloud_store.broadcast_room_event(rc, "room_sync", {"deleted": gid})
-        return {"ok": True, "events": events}
-
-    # 8. IN-GAME ACTIONS
-    if msg_type == "action" and sess.get("current_game_id"):
-        if sess.get("spectator"):
-            return {"ok": False, "events": [{"type": "toast", "level": "warn", "text": "Spectators cannot issue commands."}]}
-
-        m_row = cloud_store.get_match(sess["current_game_id"])
-        if not m_row:
-            return {"ok": False, "events": [{"type": "toast", "level": "error", "text": "Match not found."}]}
-
-        eng = GameEngine.from_snapshot(m_row["snapshot"])
-        fid = sess["faction_id"]
-        act = payload.get("action")
-        ok, info = False, "Unknown command."
-
-        if act == "move":
-            ok, info = eng.move_unit(
-                fid, str(payload.get("unit_id")), int(payload.get("x")), int(payload.get("y"))
-            )
-        elif act == "attack":
-            ok, info = eng.attack_unit(
-                fid, str(payload.get("unit_id")), str(payload.get("target_id"))
-            )
-        elif act == "heal":
-            ok, info = eng.heal_unit(fid, str(payload.get("unit_id")))
-        elif act == "promote":
-            ok, info = eng.promote_unit(fid, str(payload.get("unit_id")))
-        elif act == "capture":
-            ok, info = eng.capture_city(fid, str(payload.get("unit_id")))
-        elif act == "explore_ruin":
-            ok, info = eng.explore_ruin(fid, str(payload.get("unit_id")))
-        elif act == "harvest":
-            ok, info = eng.harvest_tile(
-                fid, int(payload.get("x")), int(payload.get("y")), str(payload.get("harvest_id"))
-            )
-        elif act == "train":
-            ok, info = eng.train_unit(
-                fid, str(payload.get("city_id")), str(payload.get("unit_type"))
-            )
-        elif act == "summon_hero":
-            sx = int(payload["x"]) if "x" in payload and payload["x"] is not None else None
-            sy = int(payload["y"]) if "y" in payload and payload["y"] is not None else None
-            ok, info = eng.summon_hero(fid, str(payload.get("hero_id")), sx, sy)
-        elif act == "disband":
-            ok, info = eng.disband_unit(fid, str(payload.get("unit_id")))
-        elif act == "destroy_sanctum":
-            ok, info = eng.destroy_sanctum(fid, int(payload.get("x")), int(payload.get("y")))
-        elif act == "build_road":
-            ok, info = eng.build_road(fid, int(payload.get("x")), int(payload.get("y")))
-        elif act == "use_ability":
-            ok, info = eng.use_hero_ability(fid, str(payload.get("unit_id")))
-        elif act == "research":
-            ok, info = eng.research_tech(fid, str(payload.get("tech_id")))
-
-        if not ok:
-            return {"ok": False, "events": [{"type": "toast", "level": "warn", "text": info}]}
-
-        if eng.pending_announcements:
-            logs = list(m_row.get("battle_logs", []))
-            for note in eng.pending_announcements:
-                entry = {
-                    "id": uuid.uuid4().hex[:10],
-                    "text": note,
-                    "ts": time.strftime("%H:%M:%S"),
-                }
-                logs.append(entry)
-                events.append({"type": "battle_log", "entry": entry})
-            m_row["battle_logs"] = logs[-80:]
-            eng.pending_announcements.clear()
-
-        fx_batch = list(eng.pending_fx)
-        eng.pending_fx.clear()
-
-        m_row["status"] = eng.status
-        m_row["cycle"] = eng.cycle_count
-        m_row["snapshot"] = eng.to_snapshot()
-        cloud_store.upsert_match(m_row)
-
-        g_state = eng.serialize_for_faction(fid, fx_batch)
-        g_state["game_id"] = m_row["id"]
-        g_state["match_number"] = m_row.get("number", 1)
-        events.append(g_state)
-
-        cloud_store.broadcast_room_event(
-            rc, "game_action", {"game_id": m_row["id"], "fx": fx_batch}
-        )
         return {"ok": True, "events": events}
 
     return {"ok": True, "events": events}
