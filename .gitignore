@@ -8,3 +8,5 @@ tools/raw_sprites/
 .vercel/
 .env
 .env.*
+.vercel
+.env*

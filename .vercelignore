@@ -1,0 +1,7 @@
+.venv
+.git
+__pycache__
+*.pyc
+tools
+tests
+.DS_Store
